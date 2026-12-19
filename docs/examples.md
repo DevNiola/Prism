@@ -1,110 +1,103 @@
 # Examples
 
-This page indexes every bundled example project under [`examples/`](../examples/). Each example is self-contained with its own README and run instructions.
+The `examples/` directory contains runnable integration scripts that show how to use Prism from different environments. Each example is self-contained and can be run independently.
+
+## Overview
+
+| Example | Directory | Description |
+|---------|-----------|-------------|
+| [CLI Integration](#cli-integration) | `examples/cli-automation/cli-integration/` | Invoke the `prism` binary from Node.js |
+| [WebSocket Trace Client](#websocket-trace-client) | `examples/api-clients/websocket-client/` | Stream live trace data over WebSocket |
+| [Mock Replay Submitter](#mock-replay-submitter) | `examples/api-clients/mock-replay-submitter/` | Submit a replay job via REST and poll for results |
+| [Fetch Taxonomy](#fetch-taxonomy) | `examples/core-integration/fetch-taxonomy/` | Parse the error taxonomy TOML and produce a JSON dictionary |
 
 ---
 
-## `api-clients/websocket-client`
+## CLI Integration
 
-**Purpose**: Connect to the `grat-server` WebSocket API and stream real-time trace data, resource updates, and state diffs for a Soroban transaction.
+**Path:** `examples/cli-automation/cli-integration/`
 
-**When to use**: Building an IDE extension, CI dashboard, or any client that needs live trace events pushed over WebSocket rather than polled.
+Demonstrates how an external Node.js process (IDE extension, web-app backend, CI pipeline) can programmatically invoke the `prism decode` command and parse the JSON output.
 
-**Prerequisites**:
-- Node.js 18+
-- `pnpm` installed
-- `grat-server` running (`pnpm --filter grat-server dev`)
+**Key concepts:**
+- Spawning the binary with `child_process.execFile` (no shell, no injection risk).
+- Validating Base64 XDR input before passing it to the CLI.
+- Consuming structured JSON diagnostic reports from stdout.
 
-**Run**:
+**Prerequisites:** Prism CLI built locally (`cargo build`), Node.js 18+.
+
+```bash
+cd examples/cli-automation/cli-integration
+node index.js <base64_xdr_string>
+```
+
+See [examples/cli-automation/cli-integration/README.md](../examples/cli-automation/cli-integration/README.md) for full details.
+
+---
+
+## WebSocket Trace Client
+
+**Path:** `examples/api-clients/websocket-client/`
+
+Demonstrates how to connect to the Prism server WebSocket API and receive a real-time stream of execution trace nodes, resource usage snapshots, and ledger state diffs.
+
+**Key concepts:**
+- Managing WebSocket connection lifecycle (connect, subscribe, graceful close).
+- Handling the three event types: `trace_node`, `resource_update`, `state_diff`.
+- Reconnect and timeout handling.
+
+**Prerequisites:** Prism server running (`pnpm --filter prism-server dev`), Node.js 18+.
+
 ```bash
 cd examples/api-clients/websocket-client
 pnpm install
 pnpm start <transaction_hash>
 ```
 
-[→ Full README](../examples/api-clients/websocket-client/README.md)
+See [examples/api-clients/websocket-client/README.md](../examples/api-clients/websocket-client/README.md) for full details.
 
 ---
 
-## `api-clients/mock-replay-submitter`
+## Mock Replay Submitter
 
-**Purpose**: Submit a transaction hash for replay via the REST API and poll for job completion. Demonstrates the full submit → poll → result lifecycle.
+**Path:** `examples/api-clients/mock-replay-submitter/`
 
-**When to use**: CI/CD pipelines and scripts that need to trigger a replay and wait for the result without a WebSocket connection.
+Demonstrates how a CI/CD pipeline or external script can submit a transaction for replay via the Prism server REST API and poll for the job result.
 
-**Prerequisites**:
-- Node.js 18+ (uses native `fetch`; no npm install needed)
-- `grat-server` running (`pnpm --filter grat-server dev`)
+**Key concepts:**
+- Submitting `POST /api/replay` with a transaction hash.
+- Polling `GET /api/replay/:token` until the job completes or fails.
+- Printing the final diagnostic report as JSON.
 
-**Run**:
+**Prerequisites:** Prism server running (`pnpm --filter prism-server dev`), Node.js 18+ (uses native `fetch`).
+
 ```bash
 cd examples/api-clients/mock-replay-submitter
 npm start <transaction_hash>
 ```
 
-[→ Full README](../examples/api-clients/mock-replay-submitter/README.md)
+See [examples/api-clients/mock-replay-submitter/README.md](../examples/api-clients/mock-replay-submitter/README.md) for full details.
 
 ---
 
-## `core-integration/fetch-taxonomy`
+## Fetch Taxonomy
 
-**Purpose**: Parse the core Rust engine's TOML taxonomy files and write a flattened JSON dictionary (`taxonomy.json`) keyed by numeric error code.
+**Path:** `examples/core-integration/fetch-taxonomy/`
 
-**When to use**: Keeping the web frontend's error dictionary in sync with `crates/core/src/taxonomy/data/contract.toml` without manually copying data. Run this as a build step or pre-commit hook.
+Demonstrates how the Prism web app builds its Error Dictionary by parsing the Rust engine's source-of-truth TOML taxonomy files and flattening them into a single-level JSON dictionary for O(1) lookups.
 
-**Prerequisites**:
-- Node.js 18+
-- `pnpm` installed
+**Key concepts:**
+- Parsing `crates/core/src/taxonomy/data/contract.toml` with `@iarna/toml`.
+- Recursively flattening nested namespace trees into a flat `{ code → definition }` map.
+- Writing the result to `taxonomy.json` for frontend consumption.
 
-**Run**:
+**Prerequisites:** Node.js 18+.
+
 ```bash
 cd examples/core-integration/fetch-taxonomy
 pnpm install
-npm start          # writes taxonomy.json
-npm test           # runs unit tests for the flattening logic
+npm start        # generates taxonomy.json
+npm test         # runs the test suite
 ```
 
-[→ Full README](../examples/core-integration/fetch-taxonomy/README.md)
-
----
-
-## `cli-automation/cli-integration`
-
-**Purpose**: Invoke the `grat` Rust binary from Node.js via `child_process.execFile`, parse its JSON output, and surface Rust panics as structured `GratCliError` objects with exit code and duration.
-
-**When to use**: IDE extensions, web-app backends, or CI pipelines that need to call the CLI programmatically and handle errors in a structured way.
-
-**Prerequisites**:
-- Node.js 18+
-- Rust binary built locally: `cargo build` from the monorepo root (produces `target/debug/grat`)
-
-**Run**:
-```bash
-cd examples/cli-automation/cli-integration
-npm start <base64_xdr_string>
-```
-
-[→ Full README](../examples/cli-automation/cli-integration/README.md)
-
----
-
-## Directory layout
-
-```
-examples/
-├── api-clients/
-│   ├── websocket-client/        # WebSocket trace stream consumer
-│   └── mock-replay-submitter/   # REST API replay submission + polling
-├── core-integration/
-│   └── fetch-taxonomy/          # Taxonomy TOML → JSON flattener
-└── cli-automation/
-    └── cli-integration/         # Node.js wrapper for the grat CLI binary
-```
-
----
-
-## Related
-
-- [CONTRIBUTING](../CONTRIBUTING.md) — how to contribute a new example
-- [Integration Guide](INTEGRATION-GUIDE.md) — deeper walkthrough of integrating with grat-server
-- [CLI Reference](docs.json) — full CLI command documentation
+See [examples/core-integration/fetch-taxonomy/README.md](../examples/core-integration/fetch-taxonomy/README.md) for full details.
