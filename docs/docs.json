@@ -22,6 +22,7 @@
             "group": "Core Concepts",
             "pages": [
               "concepts/error-decoding",
+              "concepts/auth-entries",
               "concepts/execution-replay",
               "concepts/time-travel",
               "concepts/error-taxonomy",
