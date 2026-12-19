@@ -80,6 +80,12 @@
               "guides/regression-testing",
               "guides/contributing-taxonomy"
             ]
+          },
+          {
+            "group": "Examples",
+            "pages": [
+              "examples"
+            ]
           }
         ]
       }
