@@ -17,6 +17,15 @@ version: "3.9"
 #
 # =============================================================================
 
+# Security note (dev parity):
+#   Both server and web images run as the unprivileged `node` user (uid 1000).
+#   The root filesystem inside each container is writable by default in dev
+#   (Docker's default). In production Kubernetes the securityContext sets
+#   readOnlyRootFilesystem: true with explicit tmpfs mounts for /tmp.
+#   To add a writable bind-mount in dev, declare it under the service's
+#   `volumes:` key (e.g. - ./logs:/app/logs).
+#
+
 services:
   # ---------------------------------------------------------------------------
   # Redis — message broker, session store, and BullMQ queue backend
