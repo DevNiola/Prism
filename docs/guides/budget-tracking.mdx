@@ -1,0 +1,233 @@
+---
+title: "Budget Tracking"
+description: "AI token budget thresholds, alert events, configuration, and troubleshooting."
+---
+
+The budget tracker (`apps/server/src/budget/`) enforces hourly and daily token limits and a concurrency cap on AI explanation requests. This prevents runaway costs and protects the AI provider rate limit. This guide documents the available budget classes, their defaults, the alert events they emit, and how to tune them per network or deployment.
+
+---
+
+## Budget Classes
+
+The tracker enforces three independent limits simultaneously. A request is allowed only when **all three** are satisfied.
+
+| Class | Description | Redis key |
+|---|---|---|
+| Hourly token budget | Total tokens consumed since the top of the current clock hour | `grat:budget:hourly` |
+| Daily token budget | Total tokens consumed since midnight UTC | `grat:budget:daily` |
+| Concurrency limit | Number of AI requests currently in-flight | `grat:budget:concurrent` |
+
+### How counting works
+
+Tokens are counted by the AI provider's response (prompt + completion). After each successful AI call, `recordUsage(tokensUsed)` increments both the hourly and daily Redis counters via `INCRBY`. Each counter has a TTL set automatically on first write — the hourly counter expires at the top of the next hour, and the daily counter expires at midnight UTC. No manual reset is needed.
+
+The concurrency counter is a simple Redis integer. It is incremented before an AI call (`acquireConcurrency`) and decremented after, whether the call succeeds or fails (`releaseConcurrency`). The decrement floors at 0 to prevent drift from crash scenarios.
+
+---
+
+## Default Configuration
+
+Defaults live in `apps/server/src/config.ts` and are overridden via environment variables.
+
+| Setting | Default | Environment variable |
+|---|---|---|
+| Hourly token limit | `100,000` tokens | `AI_HOURLY_TOKEN_LIMIT` |
+| Daily token limit | `1,000,000` tokens | `AI_DAILY_TOKEN_LIMIT` |
+| Max concurrent requests | `5` | `AI_MAX_CONCURRENT` |
+
+### Reset schedule
+
+| Counter | Resets |
+|---|---|
+| Hourly | At the top of each clock hour (e.g. 14:00, 15:00, …) |
+| Daily | At midnight UTC |
+
+---
+
+## Alert Events
+
+When a budget limit is hit, the tracker throws a typed error. These errors propagate up to the route handler and are returned to the client as structured HTTP responses.
+
+### `BudgetExceededError`
+
+Thrown when the hourly or daily token counter reaches its limit.
+
+```typescript
+{
+  name: "BudgetExceededError",
+  message: "AI token budget exceeded: hourly limit reached. Resets at 2024-01-15T15:00:00.000Z.",
+  hourlyRemaining: 0,
+  dailyRemaining: 843200,
+  resetAt: "2024-01-15T15:00:00.000Z"   // ISO 8601
+}
+```
+
+**Fields**:
+
+| Field | Type | Description |
+|---|---|---|
+| `name` | `string` | Always `"BudgetExceededError"` |
+| `message` | `string` | Human-readable message indicating which limit was hit and when it resets |
+| `hourlyRemaining` | `number` | Tokens remaining in the current hourly window (0 when this error is thrown for hourly) |
+| `dailyRemaining` | `number` | Tokens remaining in the current daily window (0 when thrown for daily) |
+| `resetAt` | `string` | ISO 8601 timestamp of the nearest upcoming reset |
+
+### `ConcurrencyLimitError`
+
+Thrown when `concurrent_active >= concurrent_limit`.
+
+```typescript
+{
+  name: "ConcurrencyLimitError",
+  message: "AI concurrency limit reached: 5/5 requests in-flight. Retry after an in-flight request completes.",
+  currentActive: 5,
+  limit: 5
+}
+```
+
+**Fields**:
+
+| Field | Type | Description |
+|---|---|---|
+| `name` | `string` | Always `"ConcurrencyLimitError"` |
+| `message` | `string` | Human-readable message with current and max counts |
+| `currentActive` | `number` | Number of AI requests currently in-flight |
+| `limit` | `number` | Configured maximum |
+
+### `BudgetStatus` payload
+
+Clients can poll the budget status directly by calling `getBudgetStatus()`. The response shape is:
+
+```typescript
+{
+  allowed: true,
+  hourly_remaining: 94200,
+  daily_remaining: 843200,
+  concurrent_active: 2,
+  concurrent_limit: 5,
+  hourly_reset_at: "2024-01-15T15:00:00.000Z",
+  daily_reset_at: "2024-01-16T00:00:00.000Z"
+}
+```
+
+**Fields**:
+
+| Field | Type | Description |
+|---|---|---|
+| `allowed` | `boolean` | `true` if a new AI request is permitted right now |
+| `hourly_remaining` | `number` | Tokens available in the current hourly window |
+| `daily_remaining` | `number` | Tokens available in the current daily window |
+| `concurrent_active` | `number` | Current in-flight AI request count |
+| `concurrent_limit` | `number` | Configured maximum concurrent requests |
+| `hourly_reset_at` | `string` | ISO 8601 timestamp of next hourly reset |
+| `daily_reset_at` | `string` | ISO 8601 timestamp of next daily reset |
+
+---
+
+## Tuning Thresholds Per Network
+
+Different networks have different transaction volumes and AI call rates. Adjust the limits to match your deployment context.
+
+### Mainnet production
+
+A busy mainnet deployment serving many concurrent users needs generous limits and a higher concurrency cap:
+
+```bash
+AI_HOURLY_TOKEN_LIMIT=500000
+AI_DAILY_TOKEN_LIMIT=5000000
+AI_MAX_CONCURRENT=20
+```
+
+### Testnet / staging
+
+Testnet has lower traffic but you may want to test budget enforcement, so keep limits tight:
+
+```bash
+AI_HOURLY_TOKEN_LIMIT=10000
+AI_DAILY_TOKEN_LIMIT=100000
+AI_MAX_CONCURRENT=3
+```
+
+### Local development / single-user
+
+A single developer workstation running the server locally rarely needs more than:
+
+```bash
+AI_HOURLY_TOKEN_LIMIT=20000
+AI_DAILY_TOKEN_LIMIT=200000
+AI_MAX_CONCURRENT=2
+```
+
+### Estimating limits from usage
+
+A typical `grat decode` AI call consumes 800–1,500 tokens (prompt + completion) with the default `gpt-4o-mini` model. A `grat replay` with a complex trace can reach 2,000–3,000 tokens. Use these estimates to set your limits:
+
+```
+hourly_limit  = expected_calls_per_hour  × avg_tokens_per_call × 1.3  (30% headroom)
+daily_limit   = expected_calls_per_day   × avg_tokens_per_call × 1.3
+```
+
+---
+
+## Troubleshooting
+
+### False-positive `BudgetExceededError` on startup
+
+**Symptom**: The server rejects AI requests immediately after a restart even though real usage is low.
+
+**Cause**: The Redis counter was not reset before the restart (e.g., after an unclean shutdown the hourly key had no TTL and accumulated without expiring).
+
+**Fix**: Inspect and reset the counters manually:
+
+```bash
+# Check current values
+redis-cli GET grat:budget:hourly
+redis-cli GET grat:budget:daily
+redis-cli TTL grat:budget:hourly    # -1 means no TTL (stuck counter)
+
+# Reset stuck counters
+redis-cli DEL grat:budget:hourly
+redis-cli DEL grat:budget:daily
+```
+
+After deletion, the next AI call will re-initialize the counters with the correct TTL.
+
+### False-positive `ConcurrencyLimitError` after a worker crash
+
+**Symptom**: The concurrency counter is permanently pegged at its maximum even though no AI requests are running.
+
+**Cause**: A worker process crashed between `acquireConcurrency()` and `releaseConcurrency()`, leaving the counter incremented. The floor-at-zero guard in `releaseConcurrency` prevents the counter from going negative but cannot fix an already-elevated value.
+
+**Fix**: Reset the concurrency counter:
+
+```bash
+redis-cli SET grat:budget:concurrent 0
+```
+
+This is safe to run while the server is running — the counter will return to accurate tracking on the next completed AI request.
+
+### Budget limit hit too quickly on a busy network
+
+**Symptom**: `hourly_remaining` drops to 0 before the hour ends under normal load.
+
+**Cause**: The `AI_HOURLY_TOKEN_LIMIT` is set too low for actual traffic, or there is an upstream client making repeated identical requests that bypass the dedup window.
+
+**Fix**:
+1. Check the dedup window (`DEDUP_WINDOW_MS`). Identical concurrent requests within the window reuse a single AI call, so increasing this value reduces token consumption for burst traffic.
+2. Increase `AI_HOURLY_TOKEN_LIMIT` to match observed usage (use `GET grat:budget:hourly` during peak traffic to measure actual consumption before the counter resets).
+3. Enable response caching: results are cached in Redis under `grat:cache:*` keys. Verify cache hit rate by checking `SCAN 0 MATCH grat:cache:*` — a large number of keys indicates caching is working.
+
+### `allowed: false` but `hourly_remaining` and `daily_remaining` are both positive
+
+**Symptom**: `getBudgetStatus()` returns `allowed: false` even though both token counters show remaining capacity.
+
+**Cause**: `concurrent_active >= concurrent_limit`. The concurrency cap is hit independently of the token counters.
+
+**Fix**: Either wait for an in-flight request to complete, or increase `AI_MAX_CONCURRENT`.
+
+---
+
+## Related Documentation
+
+- [Server Operations Runbook](/guides/ops-runbook) — procedures for resetting counters, draining queues, and rotating tokens during incidents
+- [Performance Tuning](/guides/performance-tuning) — worker concurrency settings and their interaction with the AI concurrency limit
