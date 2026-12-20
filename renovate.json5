@@ -1,0 +1,114 @@
+{
+  // Renovate configuration for Prism
+  // Docs: https://docs.renovatebot.com/configuration-options/
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+
+  // Extend recommended presets: config:recommended includes sensible defaults,
+  // security-related auto-merging via :automergeMinor,
+  // and GitHub Actions SHA pinning via helpers:pinGitHubActionDigests.
+  extends: [
+    "config:recommended",
+    ":dependencyDashboard",
+    ":semanticCommits",
+    "helpers:pinGitHubActionDigests",
+  ],
+
+  // Weekly schedule — Monday 03:00 UTC, keeping update noise low.
+  schedule: ["before 6am on Monday"],
+  timezone: "UTC",
+
+  // Open at most 10 PRs at once to avoid flooding the queue.
+  prConcurrentLimit: 10,
+  prHourlyLimit: 2,
+
+  // Lockfile maintenance: Renovate submits a weekly lockfile-only PR
+  // to keep Cargo.lock and pnpm-lock.yaml fresh without bumping versions.
+  lockFileMaintenance: {
+    enabled: true,
+    schedule: ["before 6am on Monday"],
+    automerge: true,
+    automergeType: "pr",
+    commitMessageAction: "chore(deps): lockfile maintenance",
+  },
+
+  // ── Package rules ──────────────────────────────────────────────────────────
+  packageRules: [
+    // Rust (Cargo) — group all minor + patch updates into one PR per week.
+    {
+      matchManagers: ["cargo"],
+      matchUpdateTypes: ["minor", "patch"],
+      groupName: "Rust dependencies (minor + patch)",
+      groupSlug: "rust-minor-patch",
+      automerge: true,
+      automergeType: "pr",
+      labels: ["dependencies", "rust"],
+      commitMessagePrefix: "chore(deps):",
+    },
+
+    // Rust major updates require manual review.
+    {
+      matchManagers: ["cargo"],
+      matchUpdateTypes: ["major"],
+      groupName: "Rust dependencies (major)",
+      groupSlug: "rust-major",
+      automerge: false,
+      labels: ["dependencies", "rust", "breaking-change"],
+      commitMessagePrefix: "chore(deps):",
+    },
+
+    // pnpm (npm) — group all minor + patch updates into one PR per workspace.
+    {
+      matchManagers: ["npm"],
+      matchUpdateTypes: ["minor", "patch"],
+      groupName: "npm dependencies (minor + patch)",
+      groupSlug: "npm-minor-patch",
+      automerge: true,
+      automergeType: "pr",
+      labels: ["dependencies", "javascript"],
+      commitMessagePrefix: "chore(deps):",
+    },
+
+    // npm major updates require manual review.
+    {
+      matchManagers: ["npm"],
+      matchUpdateTypes: ["major"],
+      groupName: "npm dependencies (major)",
+      groupSlug: "npm-major",
+      automerge: false,
+      labels: ["dependencies", "javascript", "breaking-change"],
+      commitMessagePrefix: "chore(deps):",
+    },
+
+    // GitHub Actions — pin to SHAs via helpers:pinGitHubActionDigests preset
+    // and group all updates together.
+    {
+      matchManagers: ["github-actions"],
+      matchUpdateTypes: ["minor", "patch", "digest"],
+      groupName: "GitHub Actions",
+      groupSlug: "github-actions",
+      automerge: true,
+      automergeType: "pr",
+      labels: ["dependencies", "github-actions"],
+      commitMessagePrefix: "chore(ci):",
+    },
+
+    // GitHub Actions major version bumps require manual review.
+    {
+      matchManagers: ["github-actions"],
+      matchUpdateTypes: ["major"],
+      groupName: "GitHub Actions (major)",
+      groupSlug: "github-actions-major",
+      automerge: false,
+      labels: ["dependencies", "github-actions", "breaking-change"],
+      commitMessagePrefix: "chore(ci):",
+    },
+  ],
+
+  // Vulnerability alerts: open a PR immediately when a known vulnerability
+  // is found, regardless of schedule.
+  vulnerabilityAlerts: {
+    enabled: true,
+    labels: ["security"],
+    automerge: false,
+  },
+}
