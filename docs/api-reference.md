@@ -1,6 +1,8 @@
-# Grat Server API Reference
+# Prism Server API Reference
 
-The Grat server is a [Fastify](https://fastify.dev/) application (TypeScript) that exposes REST endpoints and a WebSocket stream used by the Grat web dashboard and the CLI's `serve` bridge.
+The Prism server is a [Fastify](https://fastify.dev/) application (TypeScript) that exposes REST endpoints and a WebSocket stream used by the Prism web dashboard and the CLI's `serve` bridge.
+
+For copyable requests and sample responses for the registered routes, see the [HTTP API curl examples](api/curl-examples.mdx).
 
 **Default base URL:** `http://localhost:3001`
 
@@ -81,67 +83,7 @@ curl http://localhost:3001/health
 
 ## Replay
 
-### `POST /api/replay`
-
-Enqueues a transaction replay job. The job runs asynchronously; poll `GET /api/replay/:jobId` for status.
-
-**Request Body:**
-
-```json
-{
-  "txHash": "d5c3b2a1...a6f5e4d3c2",
-  "network": "mainnet"
-}
-```
-
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `txHash` | string | Yes | The transaction hash to replay |
-| `network` | string | Yes | Network name: `mainnet`, `testnet`, `futurenet` |
-
-**Response `200 OK`:**
-
-```json
-{
-  "status": "queued"
-}
-```
-
-**Example:**
-
-```bash
-curl -X POST http://localhost:3001/api/replay \
-  -H "Content-Type: application/json" \
-  -d '{"txHash": "d5c3b2a1...", "network": "testnet"}'
-```
-
----
-
-### `GET /api/replay/:jobId`
-
-Polls the status of a previously enqueued replay job.
-
-**Path Parameters:**
-
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `jobId` | string | The job ID returned when the replay was enqueued |
-
-**Response `200 OK`:**
-
-```json
-{
-  "status": "pending"
-}
-```
-
-Possible `status` values: `pending`, `running`, `completed`, `failed`.
-
-**Example:**
-
-```bash
-curl http://localhost:3001/api/replay/job_abc123
-```
+The [replay reference](api/replay-transaction.mdx) documents the Fastify placeholder, the job status response, and the CLI trace bridge.
 
 ---
 
@@ -547,11 +489,11 @@ curl -X DELETE http://localhost:3001/api/ai/cache
 
 ## WebSocket Streaming
 
-The Grat server (started via `grat serve`) exposes a WebSocket endpoint at `/ws` for streaming live trace events from the replay engine to the web frontend.
+The Prism server (started via `prism serve`) exposes a WebSocket endpoint at `/ws` for streaming live trace events from the replay engine to the web frontend.
 
 **Endpoint:** `ws://localhost:8080/ws`
 
-> Note: The WebSocket server is provided by the **CLI's built-in `serve` command** (`grat serve`), not the Fastify server. The Fastify server (`apps/server`) handles the REST API and session management.
+> Note: The WebSocket server is provided by the **CLI's built-in `serve` command** (`prism serve`), not the Fastify server. The Fastify server (`apps/server`) handles the REST API and session management.
 
 ### Initiating a Stream
 
@@ -695,7 +637,7 @@ The server is configured via environment variables:
 |----------|---------|-------------|
 | `PORT` | `3001` | HTTP server port |
 | `REDIS_URL` | `redis://localhost:6379` | Redis connection URL (session store) |
-| `GRAT_BINARY` | `grat` | Path to the `grat` CLI binary |
+| `GRAT_BINARY` | `prism` | Path to the `prism` CLI binary |
 | `AI_API_KEY` | *(required for AI endpoints)* | OpenAI-compatible API key |
 | `AI_API_BASE_URL` | `https://api.openai.com/v1` | AI provider base URL |
 | `AI_MODEL` | `gpt-4o-mini` | Model to use for AI explanations |
@@ -716,7 +658,7 @@ The server is configured via environment variables:
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | `GET` | `/health` | — | Server health check |
-| `POST` | `/api/replay` | — | Enqueue a replay job |
+| `POST` | `/api/replay` | — | Return the queued placeholder response |
 | `GET` | `/api/replay/:jobId` | — | Poll replay job status |
 | `POST` | `/api/session` | — | Create a debug session |
 | `GET` | `/api/session/:sessionId` | — | Get session metadata |

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import ComparisonView from "@/components/debug/ComparisonView";
 import { useTrace } from "@/hooks/useTrace";
 import { ExecutionTimeline } from "@/components/trace/ExecutionTimeline";
 import { StateDiffViewer } from "@/components/trace/StateDiffViewer";
@@ -8,7 +9,7 @@ import { ResourceProfile } from "@/components/trace/ResourceProfile";
 import LoadingSpinner from "@/components/shared/LoadingSpinner";
 import Skeleton from "@/components/shared/Skeleton";
 import EmptyState from "@/components/shared/EmptyState";
-import Breadcrumbs from "@/components/shared/Breadcrumbs";
+import ReplayProgressBar from "@/components/trace/ReplayProgressBar";
 import { useToast } from "@/hooks/useToast";
 
 /** Mirrors the Transaction Info card so the page keeps its height while the
@@ -36,13 +37,14 @@ function TransactionInfoSkeleton() {
 export default function TracePage() {
   const [txHash, setTxHash] = useState("");
   const [network, setNetwork] = useState("testnet");
+  const [showComparison, setShowComparison] = useState(false);
 
   const wsUrl =
     typeof window !== "undefined"
       ? `ws://${window.location.hostname}:8080`
       : "";
 
-  const { trace, loading, requestTrace, streaming, streamError } =
+  const { trace, loading, progress, requestTrace, cancelTrace, streaming, streamError } =
     useTrace(wsUrl);
   const { showToast } = useToast();
 
@@ -62,7 +64,7 @@ export default function TracePage() {
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (txHash) {
-      requestTrace(txHash, network);
+      requestTrace(txHash);
     }
   };
 
@@ -122,6 +124,8 @@ export default function TracePage() {
         )}
       </form>
 
+      <ReplayProgressBar progress={progress} onCancel={cancelTrace} />
+
       {loading && !trace && (
         <div className="space-y-8">
           <div className="flex items-center justify-center py-4">
@@ -180,7 +184,7 @@ export default function TracePage() {
                 <dt className="text-sm text-gray-600">Trace Nodes</dt>
                 <dd className="font-mono text-sm">
                   {trace.nodes.length}{" "}
-                  {trace.completed ? "(complete)" : "(streaming...)"}
+                  {loading ? "(streaming…)" : `(${progress.phase})`}
                 </dd>
               </div>
               <div>
@@ -211,12 +215,37 @@ export default function TracePage() {
           <ResourceProfile profile={trace.resource_profile} loading={loading} />
 
           <ExecutionTimeline
+            key={trace.tx_hash}
             nodes={trace.nodes}
             resourceProfile={trace.resource_profile}
             loading={loading}
           />
 
           <StateDiffViewer entries={trace.state_diff} loading={loading} />
+
+          {trace.state_diff.length > 0 && (
+            <div className="space-y-3">
+              <button
+                type="button"
+                aria-expanded={showComparison}
+                onClick={() => setShowComparison((open) => !open)}
+                className="rounded border border-gray-300 px-3 py-2 text-sm font-medium"
+              >
+                {showComparison ? "Hide state comparison" : "Compare states side by side"}
+              </button>
+              {showComparison && (
+                <ComparisonView
+                  key={trace.tx_hash}
+                  fields={trace.state_diff.map((entry) => ({
+                    key: entry.key,
+                    before: entry.before,
+                    after: entry.after,
+                    type: entry.before == null ? "added" : entry.after == null ? "deleted" : "modified",
+                  }))}
+                />
+              )}
+            </div>
+          )}
         </div>
       )}
     </main>

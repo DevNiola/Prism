@@ -1,3 +1,125 @@
+# [1.7.0](https://github.com/DevNiola/Prism/compare/v1.6.0...v1.7.0) (2026-11-26)
+
+
+### Bug Fixes
+
+* broadcast server_shutdown to WebSocket clients on graceful shutdown ([#398](https://github.com/DevNiola/Prism/issues/398)) ([924ab6d](https://github.com/DevNiola/Prism/commit/924ab6d6c6508dfa62ff2e21d5c02ae3d1237170))
+* **ci:** fix syntax delimiter in enum_decoder.rs and sync pnpm lockfile for frozen-lockfile ([b847f41](https://github.com/DevNiola/Prism/commit/b847f411f85ac9fb6bdbff575c1619f1ed24577f))
+* **ci:** fix syntax delimiter in enum_decoder.rs and sync pnpm lockfile for frozen-lockfile ([a0115cd](https://github.com/DevNiola/Prism/commit/a0115cd3eb734e4e11abfaf849e7a311a228e93d))
+* declare jwtSecret, disableSessionAuth and gracefulShutdownTimeoutMs on ServerConfig ([189fe85](https://github.com/DevNiola/Prism/commit/189fe85c621430be5e0f237b8c967761ca91bb6c)), closes [#386](https://github.com/DevNiola/Prism/issues/386)
+* **devops:** reconcile stale config — add blocked label and Stellar Wave to PR exemptions ([c3181d2](https://github.com/DevNiola/Prism/commit/c3181d22c194cadca78a0767cc9e44f4e75fd53f)), closes [#418](https://github.com/DevNiola/Prism/issues/418)
+* pull current images for Kubernetes latest tags ([f385e9d](https://github.com/DevNiola/Prism/commit/f385e9d7218a996f9c0a7a7a891a2d092ec9a88d))
+* register openapiRoute in index.ts (missed during PR 628 conflict resolution) ([abb3522](https://github.com/DevNiola/Prism/commit/abb35228a102877b312369e8b81dafb38df3b01f))
+* restore workspace dependencies for frozen installs ([4145414](https://github.com/DevNiola/Prism/commit/41454145cca4abd7b6fc6f1357ccb86b6716971d))
+* **server:** drive CORS allowed origins from CORS_ORIGINS config ([8aefd75](https://github.com/DevNiola/Prism/commit/8aefd75c116c4490cc71433b86c9df579cd55002)), closes [#397](https://github.com/DevNiola/Prism/issues/397)
+* **theme:** replace hardcoded colors with semantic tokens for dark/light consistency ([00bbe29](https://github.com/DevNiola/Prism/commit/00bbe2910a45aaae46ec0dc390d5190a8261e9aa)), closes [#502](https://github.com/DevNiola/Prism/issues/502) [#493](https://github.com/DevNiola/Prism/issues/493) [#497](https://github.com/DevNiola/Prism/issues/497)
+* **web:** cancel pending reconnects when replay is cancelled ([db4f208](https://github.com/DevNiola/Prism/commit/db4f2082713ec24aa6de3affbf7258b8964b3655))
+* **web:** hydrate saved decode reports and their network ([ec0e795](https://github.com/DevNiola/Prism/commit/ec0e79559c878f01a2626c14a3233e18cf2c5ead))
+* **web:** reconnect interrupted replay streams ([7f041f6](https://github.com/DevNiola/Prism/commit/7f041f6ee7739da1137fc8444e58ee60f87bf495))
+* **web:** render the severity badge on restored reports ([52143c7](https://github.com/DevNiola/Prism/commit/52143c7cca03b6c0eb4414fb5ded406a030b48c3))
+* **web:** render the severity badge on restored reports ([1b906a4](https://github.com/DevNiola/Prism/commit/1b906a45c8103883c8aa59bcb7f0195795d1b2db))
+* **web:** reserve panel layout while replay data loads ([8d9e90e](https://github.com/DevNiola/Prism/commit/8d9e90e7babdb4301d5be2c7f82fe372609fdccf))
+* **web:** reserve the complete height of diagnostic rows ([1ce51f7](https://github.com/DevNiola/Prism/commit/1ce51f7a89d44a55bbc4d19c20f24a3424cbd0fe))
+
+
+### Features
+
+* add /v1/health/live and /v1/health/ready endpoints with Redis readiness check ([3a77d36](https://github.com/DevNiola/Prism/commit/3a77d36c2c228d198a51f0c6334e61b4b4125824)), closes [#389](https://github.com/DevNiola/Prism/issues/389)
+* add live preview of changed args in WhatIfEditor ([#503](https://github.com/DevNiola/Prism/issues/503)) ([82a735b](https://github.com/DevNiola/Prism/commit/82a735b0dbb31ed07097d4d527ac3e8cb3bf6f7a))
+* add network status indicator to NetworkSwitcher ([#496](https://github.com/DevNiola/Prism/issues/496)) ([ffe2d6a](https://github.com/DevNiola/Prism/commit/ffe2d6a20812011d6d8c04d6df899d1545dabbea))
+* add ping/pong keepalive to trace-stream WebSocket server ([2d6e92a](https://github.com/DevNiola/Prism/commit/2d6e92a8f6a223eb0a1525ce5319e18c1bb12cfe)), closes [#387](https://github.com/DevNiola/Prism/issues/387)
+* add retry and report-a-bug to ErrorBoundary fallback ([#499](https://github.com/DevNiola/Prism/issues/499)) ([cd0a924](https://github.com/DevNiola/Prism/commit/cd0a924b3acd81a4ed8d68ac650d35674de9cdc9))
+* apply per-route rate limits and add X-RateLimit-Reset header ([e307cf3](https://github.com/DevNiola/Prism/commit/e307cf31faa230ceba76d6e9e0aedfa5435c6ffe)), closes [#393](https://github.com/DevNiola/Prism/issues/393)
+* **auth:** enforce JWT validation and add token refresh to session auth ([#401](https://github.com/DevNiola/Prism/issues/401)) ([fad12b3](https://github.com/DevNiola/Prism/commit/fad12b3506e301a33c5b5aa79812097aa51b2a21))
+* **backend:** add session TTL cleanup and WS expiry notifications ([#405](https://github.com/DevNiola/Prism/issues/405)) ([8824d77](https://github.com/DevNiola/Prism/commit/8824d77aba72813c9815092e00625de0d39714fc))
+* **backend:** generate and serve OpenAPI 3.1 spec at /v1/openapi.json ([#400](https://github.com/DevNiola/Prism/issues/400)) ([ad40ac7](https://github.com/DevNiola/Prism/commit/ad40ac793f7537fe5e75ff7955832584b90ba6f0))
+* **decode:** add multi-op transaction tests for MultiOpDecoder ([#485](https://github.com/DevNiola/Prism/issues/485)) ([3ba0c2e](https://github.com/DevNiola/Prism/commit/3ba0c2eeafb5c33424874a6f8c0cd77feb4cefa0))
+* **decode:** add optimistic UI updates and session link sharing (closes [#22](https://github.com/DevNiola/Prism/issues/22), closes [#23](https://github.com/DevNiola/Prism/issues/23)) ([08ab5c9](https://github.com/DevNiola/Prism/commit/08ab5c9abcd53aef7c8cc618da3911d3a4f9ff6f))
+* **devops:** add unified make ci target and local e2e runner to Makefile ([#415](https://github.com/DevNiola/Prism/issues/415)) ([ab34e29](https://github.com/DevNiola/Prism/commit/ab34e292b05a4bafc72ff87e6ba08645408172df))
+* **devops:** wire cargo fmt, clippy, and pnpm lint into pre-commit hooks ([#416](https://github.com/DevNiola/Prism/issues/416)) ([0070080](https://github.com/DevNiola/Prism/commit/007008016fbca3b6940d7cf179095b0144a3f2d9))
+* **k8s:** add PodDisruptionBudgets and HorizontalPodAutoscalers for web and server ([51c9b26](https://github.com/DevNiola/Prism/commit/51c9b264e71fb61620f4cf0a4f37a9808077e0dc)), closes [#410](https://github.com/DevNiola/Prism/issues/410)
+* **metrics:** add Prometheus metrics endpoint with prom-client ([37160f9](https://github.com/DevNiola/Prism/commit/37160f93c18e40fc3941a88a83a34611d696b423)), closes [#399](https://github.com/DevNiola/Prism/issues/399)
+* persist BreakpointManager breakpoints to localStorage ([6414608](https://github.com/DevNiola/Prism/commit/6414608f55dbe05fabcc5cb7b03115e3363be866)), closes [#459](https://github.com/DevNiola/Prism/issues/459)
+* **replay:** propagate cancellation and timeout to the worker ([#402](https://github.com/DevNiola/Prism/issues/402)) ([1edd172](https://github.com/DevNiola/Prism/commit/1edd17265572fc57da762ea9d8bbbd3c0c7f1d41))
+* require session authentication on WebSocket subscribe messages ([9e12f82](https://github.com/DevNiola/Prism/commit/9e12f822c23e56952d818d3d5620ed7c3088f81b)), closes [#388](https://github.com/DevNiola/Prism/issues/388)
+* **terraform:** add S3+DynamoDB remote state backend and locking ([b6071ab](https://github.com/DevNiola/Prism/commit/b6071abb73d6cc9864ad0ef49b306d5b85c8f757)), closes [#412](https://github.com/DevNiola/Prism/issues/412)
+* truncate long tx hashes in Breadcrumbs with tooltip and copy ([#500](https://github.com/DevNiola/Prism/issues/500)) ([8c9eab4](https://github.com/DevNiola/Prism/commit/8c9eab4ccb5e6a4abe29c8eb4b09ca7b189f0014))
+* **ui:** responsive layout for timeline, diff viewer, and comparison on small screens ([#498](https://github.com/DevNiola/Prism/issues/498)) ([39c1e99](https://github.com/DevNiola/Prism/commit/39c1e99e5cbe8a988f36cd99a21fc36d3f367d16))
+* virtualize ExecutionTimeline with @tanstack/react-virtual ([fee7b13](https://github.com/DevNiola/Prism/commit/fee7b13c15564fa58387a5f3b116fa722316169e)), closes [#453](https://github.com/DevNiola/Prism/issues/453)
+* **wasm:** validate WASM modules against Soroban-allowed host functions ([#488](https://github.com/DevNiola/Prism/issues/488)) ([4a8924d](https://github.com/DevNiola/Prism/commit/4a8924de3a2939810e7186da58dd20e53873b0a8))
+* **web:** inspect and copy Stellar XDR ([07baf4f](https://github.com/DevNiola/Prism/commit/07baf4f46d13a551812819236531e50b52c993c8))
+* **web:** rank palette results and surface recent transactions ([fb1f89c](https://github.com/DevNiola/Prism/commit/fb1f89c89c62d9688ec7184558c8b1f440f30191))
+* **web:** share decode and trace state through URLs ([e83f907](https://github.com/DevNiola/Prism/commit/e83f9078d64366b89a63673b1b499ca56038fa11))
+* **worker:** add exponential backoff retries, visibility timeout, and DLQ to replay worker ([dfc8476](https://github.com/DevNiola/Prism/commit/dfc8476e03a7b5b6fa856cc53b869f23a30a727b)), closes [#394](https://github.com/DevNiola/Prism/issues/394)
+
+# [1.6.0](https://github.com/DevNiola/Prism/compare/v1.5.0...v1.6.0) (2026-11-26)
+
+
+### Bug Fixes
+
+* **a11y:** ensure SeverityBadge meets WCAG AA contrast and add aria-label ([f3cc401](https://github.com/DevNiola/Prism/commit/f3cc4018c983631d664d5ab3e44d35cf3f915eaf)), closes [#494](https://github.com/DevNiola/Prism/issues/494)
+* **debug:** scope what-if edits to the decoded report ([ed66e1c](https://github.com/DevNiola/Prism/commit/ed66e1c0ad66aaa4e5a2af4d3706f0eaf45663fb))
+* **trace:** make each diagnostic row a timeline link target ([a602732](https://github.com/DevNiola/Prism/commit/a602732118bcbd0b39551907c01b5dfba6095e54))
+* **ui:** match skeleton geometry to final layout and add crossfade ([4ff4399](https://github.com/DevNiola/Prism/commit/4ff43992fee005cad4040cc84052753895f1529c)), closes [#492](https://github.com/DevNiola/Prism/issues/492)
+* **web:** clear the custom RPC draft after applying ([3e575ca](https://github.com/DevNiola/Prism/commit/3e575ca01757450899af6dcfc178bcdb409f8557))
+
+
+### Features
+
+* **a11y:** add ARIA roles and keyboard nav to CommandPalette and ExecutionTimeline ([92709ff](https://github.com/DevNiola/Prism/commit/92709ffadb28233975d1e92e987c0b6d126de839)), closes [#493](https://github.com/DevNiola/Prism/issues/493)
+* add global error handler with normalized response envelope ([ed51ee5](https://github.com/DevNiola/Prism/commit/ed51ee5b9ca727eecce4d8d5a23515f7fa4de8a8)), closes [#404](https://github.com/DevNiola/Prism/issues/404)
+* add per-key token budget tracking with webhook alerts and 429 Retry-After ([#392](https://github.com/DevNiola/Prism/issues/392)) ([d632f10](https://github.com/DevNiola/Prism/commit/d632f102ec909419173e65c59798b0c009c90389))
+* add single-flight stampede protection and Redis lock to cache manager ([#390](https://github.com/DevNiola/Prism/issues/390)) ([331247b](https://github.com/DevNiola/Prism/commit/331247b93fdc1c648a6a6a422f03d520121e84ed))
+* add SSE streaming endpoint for AI explanations ([#391](https://github.com/DevNiola/Prism/issues/391)) ([df60f7c](https://github.com/DevNiola/Prism/commit/df60f7c3b632995f521e1f885567dc6e346ec790))
+* **bench:** add resource profiler benchmark ([#475](https://github.com/DevNiola/Prism/issues/475)) ([6fa9bc1](https://github.com/DevNiola/Prism/commit/6fa9bc176ba592b8c3f2e099bf99d3ca10adcd52))
+* **cache:** add concurrency and TTL tests for disk cache ([#476](https://github.com/DevNiola/Prism/issues/476)) ([8c0bf66](https://github.com/DevNiola/Prism/commit/8c0bf66e4b907703ba71ad702c82139ac3e7c2d1))
+* **cache:** verify WASM module cache invalidation keyed by bytecode hash ([#477](https://github.com/DevNiola/Prism/issues/477)) ([99f4e1b](https://github.com/DevNiola/Prism/commit/99f4e1bd23b0474b1a8223679b4af16bbf870309))
+* **debug:** add drag-to-reorder, grouping, and enable/disable-all to BreakpointManager ([073ed6d](https://github.com/DevNiola/Prism/commit/073ed6d8930401ed55d17afc912c42ae5bd9bb69)), closes [#502](https://github.com/DevNiola/Prism/issues/502)
+* **debugger:** add determinism property tests for what-if re-simulation ([#474](https://github.com/DevNiola/Prism/issues/474)) ([64a1120](https://github.com/DevNiola/Prism/commit/64a11207b95dd3e3ef46d9ae5c943a3edda1991e))
+* **debugger:** support conditional breakpoints in breakpoint controller ([#487](https://github.com/DevNiola/Prism/issues/487)) ([81215a8](https://github.com/DevNiola/Prism/commit/81215a8f32987612d09a2bbbe3f7b9149b103273))
+* **debug:** inline-highlight changed keys, add prev/next navigation and changes-only filter in ComparisonView ([#504](https://github.com/DevNiola/Prism/issues/504)) ([3045723](https://github.com/DevNiola/Prism/commit/30457235b6575b420ba6a62f681770aed009e953))
+* **debug:** validate what-if inputs and preview ScVals ([d8020b8](https://github.com/DevNiola/Prism/commit/d8020b8654850425335aa093407ede9eb674e33f))
+* **decode:** add difficulty filter and toast on copy to SuggestedFixes ([#451](https://github.com/DevNiola/Prism/issues/451)) ([4e4673c](https://github.com/DevNiola/Prism/commit/4e4673cca8ffb333b1fc083ed7678e18e0e613fc))
+* **decode:** link contract id to Stellar Expert and add copy button ([#452](https://github.com/DevNiola/Prism/issues/452)) ([3b51f67](https://github.com/DevNiola/Prism/commit/3b51f67f16b1b1e48a47d23183d720b09972b0e7))
+* **decode:** link contract id to Stellar Expert and add copy button ([#452](https://github.com/DevNiola/Prism/issues/452)) ([a0a2376](https://github.com/DevNiola/Prism/commit/a0a23763b8dc664e75b001c967d428e8962837ae))
+* **dedup:** move dedup window to Redis for distributed replica support ([#403](https://github.com/DevNiola/Prism/issues/403)) ([6044ae6](https://github.com/DevNiola/Prism/commit/6044ae6b9d5635566bf4fd7d839b1837cc7a88a5))
+* **replay:** normalize ledger-key representation in replay state diffs ([#486](https://github.com/DevNiola/Prism/issues/486)) ([ba40fd0](https://github.com/DevNiola/Prism/commit/ba40fd0e97f2005d2047943cb5c2414c0398cb85))
+* **report:** surface Soroban protocol version in DiagnosticReport ([#484](https://github.com/DevNiola/Prism/issues/484)) ([83816bf](https://github.com/DevNiola/Prism/commit/83816bf8e0754d0cbb96f6254bd3c7ae9c65a6a3))
+* **shared:** add undo action and auto-dismiss progress to Toast ([f8da911](https://github.com/DevNiola/Prism/commit/f8da91125d174a2a409df7042228cbf442a8a769)), closes [#495](https://github.com/DevNiola/Prism/issues/495)
+* **spec:** resolve contract error enum names and doc comments ([#481](https://github.com/DevNiola/Prism/issues/481)) ([0ca4ef2](https://github.com/DevNiola/Prism/commit/0ca4ef25c024e220632e7d771758d55836b0ee6f))
+* **taxonomy:** add updater path for new Soroban protocol errors with drift detection ([#482](https://github.com/DevNiola/Prism/issues/482)) ([ccd9189](https://github.com/DevNiola/Prism/commit/ccd918954aee92ed29f7e8962bc8feae62447298))
+* **taxonomy:** detect duplicate error IDs globally across categories in linter ([#483](https://github.com/DevNiola/Prism/issues/483)) ([1646a36](https://github.com/DevNiola/Prism/commit/1646a3630b34caf2c89b490d9f92823496213e80))
+* **trace:** add budget verdict and percentage color to ResourceProfile ([#507](https://github.com/DevNiola/Prism/issues/507)) ([29c7199](https://github.com/DevNiola/Prism/commit/29c7199589eb96ce75a63a41de0da88d07b0010e))
+* **trace:** add side-by-side/stacked toggle, copy-diff, and expand for long values in StateDiffViewer ([#505](https://github.com/DevNiola/Prism/issues/505)) ([5ff1ac3](https://github.com/DevNiola/Prism/commit/5ff1ac3b4e610e828c0e9bc9ef1639341d255d59))
+* **trace:** filter and search diagnostic events ([bb71b2a](https://github.com/DevNiola/Prism/commit/bb71b2a0aa2ebf93cc5f498f7a164a8200783b38))
+* **ui:** add per-page empty states with example hashes and CTAs ([bb5d37a](https://github.com/DevNiola/Prism/commit/bb5d37ac0d559ca15dbbf5f919939d8f1215427c)), closes [#491](https://github.com/DevNiola/Prism/issues/491)
+* **ui:** add skip and don't-show-again persistence to OnboardingTour ([#490](https://github.com/DevNiola/Prism/issues/490)) ([393580b](https://github.com/DevNiola/Prism/commit/393580bcc2dcfc030e6b0ce093d1f5fbb9e2f497))
+* **web:** save and select custom RPC endpoints ([746f831](https://github.com/DevNiola/Prism/commit/746f831f9fc7cabe6b56894abf48d06140f7e17f))
+
+# [1.5.0](https://github.com/DevNiola/Prism/compare/v1.4.0...v1.5.0) (2026-11-26)
+
+
+### Bug Fixes
+
+* **devops:** exempt Stellar Wave, pinned, and security from stale bot ([#418](https://github.com/DevNiola/Prism/issues/418)) ([3dcf57c](https://github.com/DevNiola/Prism/commit/3dcf57c27bcd093ebd1c7d2540cddf96dc93397a))
+
+
+### Features
+
+* **backend:** redact sensitive fields in structured logger ([#395](https://github.com/DevNiola/Prism/issues/395)) ([64a31f9](https://github.com/DevNiola/Prism/commit/64a31f96b0a934be49dd33261ec5263eecbc5b52))
+* **ci:** add provenance attestations and SHA256 digests to publish workflows ([97d16ce](https://github.com/DevNiola/Prism/commit/97d16ce2e3c8ba9083e2a7e176acbaea707ca4af)), closes [#409](https://github.com/DevNiola/Prism/issues/409)
+* **devops:** add liveness/readiness health split and compose healthcheck conditions ([aea0bbf](https://github.com/DevNiola/Prism/commit/aea0bbfa25f8f7ca63378c62301f68db6b8fdc34)), closes [#414](https://github.com/DevNiola/Prism/issues/414)
+* **devops:** group minor/patch dependabot updates and add auto-merge ([#417](https://github.com/DevNiola/Prism/issues/417)) ([1474491](https://github.com/DevNiola/Prism/commit/1474491638dce6b53ec3894cb804940acb183cfb))
+* **infra:** add default tagging policy and scheduled drift detection to Terraform ([0411ec9](https://github.com/DevNiola/Prism/commit/0411ec9aadcb3242c53411aa6b491233cdae554e)), closes [#413](https://github.com/DevNiola/Prism/issues/413)
+* **k8s:** require Redis AUTH and restrict ingress with NetworkPolicy ([23399bc](https://github.com/DevNiola/Prism/commit/23399bc4f51e777fbb72caddda7eec45684d3cd3)), closes [#411](https://github.com/DevNiola/Prism/issues/411)
+* **rpc:** configurable retry with jitter and explicit retryable error classification ([#406](https://github.com/DevNiola/Prism/issues/406)) ([b5bc11e](https://github.com/DevNiola/Prism/commit/b5bc11e1fbc2a52460c7c1f7ecdae1a4ec9c90c9))
+* **server:** add shared Zod validators and normalized error envelope ([#396](https://github.com/DevNiola/Prism/issues/396)) ([0dc00bc](https://github.com/DevNiola/Prism/commit/0dc00bc5b05612049bc355079d8732df1e644a13))
+* **server:** add shared Zod validators and normalized error envelope ([#603](https://github.com/DevNiola/Prism/issues/603)) ([a7e3759](https://github.com/DevNiola/Prism/commit/a7e3759eca8525cb0baeb125c32849b5db2206aa))
+* **web:** add pin, per-item delete, and clear confirmation to RecentTransactions ([2827005](https://github.com/DevNiola/Prism/commit/282700599acd28a811341b6989cb67370512e0c5)), closes [#501](https://github.com/DevNiola/Prism/issues/501)
+* **web:** add Try Again, Copy Error, and GitHub issue link to ErrorBoundary fallback ([78ddf42](https://github.com/DevNiola/Prism/commit/78ddf4263402b9da4fc358fdf1d5a10e55760c50)), closes [#499](https://github.com/DevNiola/Prism/issues/499)
+* **web:** render ErrorBoundary fallback inside Header/Footer layout shell ([6d267c0](https://github.com/DevNiola/Prism/commit/6d267c005773096ed8b75bc37158c48f2682eac3)), closes [#466](https://github.com/DevNiola/Prism/issues/466)
+* **web:** render ErrorBoundary fallback inside Header/Footer layout shell ([6c7dcf0](https://github.com/DevNiola/Prism/commit/6c7dcf04adf5a11278cac70027be33810fb4fbeb))
+
 # [1.4.0](https://github.com/DevNiola/Prism/compare/v1.3.5...v1.4.0) (2026-11-21)
 
 

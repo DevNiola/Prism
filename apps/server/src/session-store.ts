@@ -1,9 +1,13 @@
 import { randomBytes } from "crypto";
-import { cacheGet, cacheSet, cacheDel, setExpiry } from "./redis";
-import { logger } from "./logger";
+import { config } from "./config";
 
-/** How long (seconds) a session stays alive without a heartbeat. */
-const SESSION_TTL_SECONDS = 3600; // 1 hour
+/**
+ * How long (seconds) a session stays alive in Redis without a heartbeat.
+ * Reads SESSION_TTL from config (falls back to cache.decodeTtl, then 3600s).
+ */
+function getSessionTtl(): number {
+  return (config as any).sessionTtl ?? config.cache.decodeTtl ?? 3600;
+}
 
 export interface SessionMeta {
   /** Opaque unique identifier for this debug session. */
@@ -55,18 +59,26 @@ function redisKey(sessionId: string): string {
   return `grat:session:${sessionId}`;
 }
 
-/**
- * SessionStore backed by the Redis cache helpers, which automatically fall
- * back to in-memory storage when Redis is unavailable (degraded mode).
- *
- * The `connect()` / `disconnect()` methods are kept for API compatibility with
- * the existing server bootstrap code, but they are now no-ops because the
- * cache helpers manage the Redis connection lifecycle themselves.
- */
+/** Callback type invoked when a session expires while a subscriber is watching it. */
+export type SessionExpiredCallback = (sessionId: string) => void;
+
 export class SessionStore {
-  // The redisUrl parameter is retained for API compatibility only; the actual
-  // connection is managed by the shared Redis singleton in redis/client.ts.
-  constructor(_redisUrl?: string) {}
+  private redis: Redis;
+  /**
+   * Subscriber client dedicated to keyspace-expiry notifications.
+   * A second connection is required because a client in subscribe mode
+   * cannot issue regular commands.
+   */
+  private subscriber: Redis | null = null;
+  private expiryCallbacks = new Set<SessionExpiredCallback>();
+
+  constructor(redisUrl: string) {
+    this.redis = new Redis(redisUrl, {
+      // Fail fast on startup rather than silently queuing commands forever.
+      enableOfflineQueue: false,
+      lazyConnect: true,
+    });
+  }
 
   /** No-op — connection is managed by the Redis singleton. */
   async connect(): Promise<void> {
@@ -75,8 +87,73 @@ export class SessionStore {
 
   /** No-op — connection lifecycle is managed externally. */
   async disconnect(): Promise<void> {
-    logger.info("[SessionStore] Disconnected (shared Redis connection).");
+    if (this.subscriber) {
+      await this.subscriber.quit();
+      this.subscriber = null;
+    }
+    await this.redis.quit();
   }
+
+  // ---------------------------------------------------------------------------
+  // Expiry notifications
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Register a callback that fires whenever a `grat:session:*` key expires in
+   * Redis.  Idempotent: calling it multiple times with the same function is a
+   * no-op.
+   *
+   * Under the hood this enables keyspace notifications on the first call and
+   * opens a dedicated subscriber connection.
+   */
+  onExpired(cb: SessionExpiredCallback): void {
+    this.expiryCallbacks.add(cb);
+    this.ensureExpirySubscriber();
+  }
+
+  /** Remove a previously registered expiry callback. */
+  offExpired(cb: SessionExpiredCallback): void {
+    this.expiryCallbacks.delete(cb);
+  }
+
+  private ensureExpirySubscriber(): void {
+    if (this.subscriber) return;
+
+    // Reuse the same Redis URL by cloning the connection options.
+    this.subscriber = this.redis.duplicate();
+
+    this.subscriber.on("ready", async () => {
+      // Enable generic keyspace events (Ex = Expired events for every key).
+      // This is a best-effort CONFIG SET; if the Redis instance already has
+      // notify-keyspace-events configured the command is harmless.
+      try {
+        await this.redis.config("SET", "notify-keyspace-events", "Ex");
+      } catch {
+        // Some hosted Redis instances (e.g. Upstash) forbid CONFIG SET.
+        // Silently continue – expiry notifications simply won't fire.
+      }
+
+      // Subscribe to the keyevent channel for "expired" events on db 0.
+      await this.subscriber!.subscribe("__keyevent@0__:expired");
+    });
+
+    this.subscriber.on("message", (_channel: string, key: string) => {
+      if (!key.startsWith("grat:session:")) return;
+      const sessionId = key.slice("grat:session:".length);
+      for (const cb of this.expiryCallbacks) {
+        try {
+          cb(sessionId);
+        } catch {
+          // Swallow individual callback errors so one bad handler cannot
+          // prevent other handlers from running.
+        }
+      }
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // CRUD
+  // ---------------------------------------------------------------------------
 
   /**
    * Create a brand-new session and persist it.
@@ -102,7 +179,12 @@ export class SessionStore {
       traceSnapshot: null,
     };
 
-    await cacheSet(redisKey(sessionId), JSON.stringify(meta), SESSION_TTL_SECONDS);
+    await this.redis.set(
+      redisKey(sessionId),
+      JSON.stringify(meta),
+      "EX",
+      getSessionTtl(),
+    );
 
     return meta;
   }
@@ -131,7 +213,12 @@ export class SessionStore {
     meta.traceSnapshot = snapshot;
     meta.updatedAt = new Date().toISOString();
 
-    await cacheSet(redisKey(sessionId), JSON.stringify(meta), SESSION_TTL_SECONDS);
+    await this.redis.set(
+      redisKey(sessionId),
+      JSON.stringify(meta),
+      "EX",
+      getSessionTtl(),
+    );
     return true;
   }
 
@@ -139,11 +226,11 @@ export class SessionStore {
    * Extend the TTL without changing any data (heartbeat from the CLI).
    */
   async touch(sessionId: string): Promise<boolean> {
-    // We can only extend the TTL if the entry exists.
-    const exists = await cacheGet(redisKey(sessionId));
-    if (!exists) return false;
-    await setExpiry(redisKey(sessionId), SESSION_TTL_SECONDS);
-    return true;
+    const result = await this.redis.expire(
+      redisKey(sessionId),
+      getSessionTtl(),
+    );
+    return result === 1;
   }
 
   /**
