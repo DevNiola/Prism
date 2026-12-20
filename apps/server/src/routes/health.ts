@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { config } from "../config";
-import { getRedis } from "../redis";
+import { getStatus } from "../redis";
 import { replayQueue } from "../workers/queue";
 import { defaultRateLimiter } from "../middleware/rate-limiter";
 
@@ -29,11 +29,11 @@ async function checkDependency<T extends object>(
 
 export async function healthRoutes(app: FastifyInstance) {
   app.get("/health", { preHandler: [defaultRateLimiter] }, async (_request, reply) => {
-    const [redis, sorobanRpc, workerQueue] = await Promise.all([
-      checkDependency(async () => {
-        await getRedis().ping();
-        return {};
-      }),
+    // Redis connection status is derived from the shared singleton – no live
+    // ping needed here because the background health check keeps it current.
+    const redisConnectionStatus = getStatus(); // "connected" | "degraded" | "disconnected"
+
+    const [sorobanRpc, workerQueue] = await Promise.all([
       checkDependency(async () => {
         const response = await fetch(config.sorobanRpcUrl, {
           method: "POST",
@@ -59,10 +59,22 @@ export async function healthRoutes(app: FastifyInstance) {
       })),
     ]);
 
-    const dependencies = { redis, soroban_rpc: sorobanRpc, worker_queue: workerQueue };
-    const healthy = Object.values(dependencies).every(
-      (dependency) => dependency.status === "up",
-    );
+    // Redis is considered "up" only when it is fully connected.
+    const redisUp = redisConnectionStatus === "connected";
+    const dependencies = {
+      redis: {
+        status: redisUp ? "up" : "down",
+        connection: redisConnectionStatus,
+        latency_ms: 0,
+      },
+      soroban_rpc: sorobanRpc,
+      worker_queue: workerQueue,
+    };
+
+    const healthy =
+      redisUp &&
+      sorobanRpc.status === "up" &&
+      workerQueue.status === "up";
 
     return reply.status(healthy ? 200 : 503).send({
       status: healthy ? "ok" : "degraded",

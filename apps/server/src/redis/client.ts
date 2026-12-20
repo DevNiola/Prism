@@ -1,19 +1,39 @@
 import Redis from "ioredis";
 import { config } from "../config";
+import { logger } from "../logger";
+
+// ---------------------------------------------------------------------------
+// Public status types
+// ---------------------------------------------------------------------------
 
 export type CircuitBreakerState = "CLOSED" | "OPEN" | "HALF_OPEN";
+export type RedisStatus = "connected" | "degraded" | "disconnected";
+
+// ---------------------------------------------------------------------------
+// In-Memory Fallback Cache (used when Redis circuit breaker is OPEN or
+// when the server starts in degraded mode)
+// ---------------------------------------------------------------------------
 
 interface CacheItem {
   value: string;
   expiresAt?: number;
 }
 
-// ---------------------------------------------------------------------------
-// In-Memory Fallback Cache (used when Redis circuit breaker is OPEN)
-// ---------------------------------------------------------------------------
-const inMemoryStore = new Map<string, CacheItem>();
+// Exported so the replay-on-reconnect path can iterate pending mutations.
+export const inMemoryStore = new Map<string, CacheItem>();
 
-function inMemoryGet(key: string): string | null {
+// Mutations written to in-memory while in degraded mode, in insertion order.
+// Each entry carries enough information to replay the write to Redis.
+export interface PendingMutation {
+  op: "set" | "del";
+  key: string;
+  value?: string;
+  ttlSeconds?: number;
+}
+
+export const pendingMutations: PendingMutation[] = [];
+
+export function inMemoryGet(key: string): string | null {
   const item = inMemoryStore.get(key);
   if (!item) return null;
   if (item.expiresAt && item.expiresAt < Date.now()) {
@@ -23,16 +43,35 @@ function inMemoryGet(key: string): string | null {
   return item.value;
 }
 
-function inMemorySet(key: string, value: string, ttlSeconds?: number): boolean {
-  const expiresAt = ttlSeconds && ttlSeconds > 0 ? Date.now() + ttlSeconds * 1000 : undefined;
+export function inMemorySet(
+  key: string,
+  value: string,
+  ttlSeconds?: number,
+  trackMutation = false,
+): boolean {
+  const expiresAt =
+    ttlSeconds && ttlSeconds > 0
+      ? Date.now() + ttlSeconds * 1000
+      : undefined;
   inMemoryStore.set(key, { value, expiresAt });
+  if (trackMutation) {
+    pendingMutations.push({ op: "set", key, value, ttlSeconds });
+  }
   return true;
 }
 
-function inMemoryDel(...keys: string[]): number {
+export function inMemoryDel(
+  keys: string[],
+  trackMutation = false,
+): number {
   let count = 0;
   for (const k of keys) {
     if (inMemoryStore.delete(k)) count++;
+  }
+  if (trackMutation && keys.length > 0) {
+    for (const key of keys) {
+      pendingMutations.push({ op: "del", key });
+    }
   }
   return count;
 }
@@ -40,6 +79,7 @@ function inMemoryDel(...keys: string[]): number {
 // ---------------------------------------------------------------------------
 // Circuit Breaker State & Logic
 // ---------------------------------------------------------------------------
+
 const MAX_CONSECUTIVE_FAILURES = 3;
 const CIRCUIT_RESET_TIMEOUT_MS = 10_000;
 
@@ -48,8 +88,38 @@ let consecutiveFailures = 0;
 let lastFailureTime = 0;
 let instance: Redis | null = null;
 
+// Overall health status, distinct from the circuit-breaker state.
+// "connected"    – Redis is reachable and being used.
+// "degraded"     – Redis is unreachable; in-memory fallback is active.
+// "disconnected" – No Redis instance has been created yet.
+let redisStatus: RedisStatus = "disconnected";
+
+// Background health-check timer handle.
+let healthCheckTimer: ReturnType<typeof setInterval> | null = null;
+
+// ---------------------------------------------------------------------------
+// Public status accessors (required by the acceptance criteria)
+// ---------------------------------------------------------------------------
+
+/** Returns true when Redis is reachable and the circuit is not OPEN. */
+export function isHealthy(): boolean {
+  return redisStatus === "connected";
+}
+
+/** Returns the current operational status of the Redis connection. */
+export function getStatus(): RedisStatus {
+  return redisStatus;
+}
+
+// ---------------------------------------------------------------------------
+// Circuit breaker helpers
+// ---------------------------------------------------------------------------
+
 export function getCircuitBreakerState(): CircuitBreakerState {
-  if (circuitState === "OPEN" && Date.now() - lastFailureTime > CIRCUIT_RESET_TIMEOUT_MS) {
+  if (
+    circuitState === "OPEN" &&
+    Date.now() - lastFailureTime > CIRCUIT_RESET_TIMEOUT_MS
+  ) {
     setCircuitState("HALF_OPEN");
   }
   return circuitState;
@@ -57,7 +127,9 @@ export function getCircuitBreakerState(): CircuitBreakerState {
 
 function setCircuitState(newState: CircuitBreakerState) {
   if (circuitState !== newState) {
-    console.log(`[CircuitBreaker] Redis circuit transition: ${circuitState} -> ${newState}`);
+    logger.info(
+      `[CircuitBreaker] Redis circuit transition: ${circuitState} -> ${newState}`,
+    );
     circuitState = newState;
   }
 }
@@ -67,25 +139,197 @@ function recordSuccess() {
   if (circuitState === "HALF_OPEN") {
     setCircuitState("CLOSED");
   }
+  if (redisStatus !== "connected") {
+    logger.info("[Redis] Connection restored – switching back to Redis.");
+    redisStatus = "connected";
+  }
 }
 
 function recordFailure(error: unknown) {
   consecutiveFailures++;
   lastFailureTime = Date.now();
-  console.warn(
+  logger.warn(
     `[CircuitBreaker] Redis failure #${consecutiveFailures} (${String(error)}). Circuit state: ${circuitState}`,
   );
 
-  if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES && circuitState !== "OPEN") {
+  if (
+    consecutiveFailures >= MAX_CONSECUTIVE_FAILURES &&
+    circuitState !== "OPEN"
+  ) {
     setCircuitState("OPEN");
-    console.warn(
-      `[CircuitBreaker] Circuit breaker OPEN after ${consecutiveFailures} consecutive Redis failures. Falling back to in-memory store.`,
+    logger.warn(
+      `[CircuitBreaker] Circuit OPEN after ${consecutiveFailures} consecutive failures – falling back to in-memory store.`,
+    );
+  }
+
+  if (redisStatus === "connected") {
+    redisStatus = "degraded";
+    logger.warn(
+      "[Redis] Degraded mode active – using in-memory fallback for all operations.",
     );
   }
 }
 
+// ---------------------------------------------------------------------------
+// Startup health check with 5-second timeout
+// ---------------------------------------------------------------------------
+
 /**
- * Returns the singleton Redis client with exponential backoff retry.
+ * Probe Redis at startup.  Resolves to true when the connection succeeds
+ * within `timeoutMs` (default 5 000 ms), or false when it doesn't.
+ * On failure the server switches to degraded mode immediately so callers
+ * can start serving traffic with in-memory fallbacks.
+ */
+export async function checkStartupHealth(
+  timeoutMs = 5_000,
+): Promise<boolean> {
+  const redis = getRedis();
+
+  const result = await Promise.race<boolean>([
+    redis
+      .ping()
+      .then(() => {
+        recordSuccess();
+        return true;
+      })
+      .catch((err: unknown) => {
+        recordFailure(err);
+        return false;
+      }),
+    new Promise<boolean>((resolve) =>
+      setTimeout(() => {
+        logger.warn(
+          `[Redis] Startup health check timed out after ${timeoutMs}ms – starting in degraded mode.`,
+        );
+        if (redisStatus !== "degraded") {
+          redisStatus = "degraded";
+        }
+        resolve(false);
+      }, timeoutMs),
+    ),
+  ]);
+
+  return result;
+}
+
+// ---------------------------------------------------------------------------
+// Background health check & reconnection with data replay
+// ---------------------------------------------------------------------------
+
+const HEALTH_CHECK_INTERVAL_MS = 30_000;
+
+/**
+ * Attempt to replay mutations that accumulated in the in-memory store while
+ * the server was operating in degraded mode.
+ *
+ * Mutations are replayed in insertion order. Any entry that Redis rejects is
+ * left in the in-memory store; replayed entries are removed from the pending
+ * queue.
+ */
+async function replayPendingMutations(redis: Redis): Promise<void> {
+  if (pendingMutations.length === 0) return;
+
+  logger.info(
+    `[Redis] Replaying ${pendingMutations.length} pending mutation(s) accumulated during degraded mode.`,
+  );
+
+  // Drain the queue – we process a snapshot so new writes during replay
+  // don't get lost.
+  const toReplay = pendingMutations.splice(0, pendingMutations.length);
+  const failed: PendingMutation[] = [];
+
+  for (const mutation of toReplay) {
+    try {
+      if (mutation.op === "set" && mutation.value !== undefined) {
+        if (mutation.ttlSeconds && mutation.ttlSeconds > 0) {
+          await redis.set(mutation.key, mutation.value, "EX", mutation.ttlSeconds);
+        } else {
+          await redis.set(mutation.key, mutation.value);
+        }
+      } else if (mutation.op === "del") {
+        await redis.del(mutation.key);
+      }
+    } catch (err) {
+      logger.warn(
+        `[Redis] Failed to replay mutation for key "${mutation.key}": ${String(err)}`,
+      );
+      failed.push(mutation);
+    }
+  }
+
+  if (failed.length > 0) {
+    // Re-queue failed mutations so the next reconnect can retry them.
+    pendingMutations.unshift(...failed);
+    logger.warn(
+      `[Redis] ${failed.length} mutation(s) could not be replayed and remain queued.`,
+    );
+  } else {
+    logger.info("[Redis] All pending mutations replayed successfully.");
+  }
+}
+
+/**
+ * Run a single health-check probe.  When Redis recovers from a degraded state
+ * pending mutations are replayed before normal traffic resumes.
+ */
+async function runHealthCheck(): Promise<void> {
+  // If we are already healthy there is nothing to do.
+  if (redisStatus === "connected" && circuitState === "CLOSED") return;
+
+  try {
+    const redis = getRedis();
+    await redis.ping();
+    const wasDown = redisStatus !== "connected";
+    recordSuccess();
+
+    if (wasDown) {
+      await replayPendingMutations(redis);
+    }
+  } catch (err) {
+    logger.warn(
+      `[Redis] Periodic health check failed – still in degraded mode. (${String(err)})`,
+    );
+    if (redisStatus !== "degraded") {
+      redisStatus = "degraded";
+    }
+  }
+}
+
+/**
+ * Start the 30-second background health-check loop.
+ * Safe to call multiple times – only one timer runs at a time.
+ */
+export function startHealthCheck(): void {
+  if (healthCheckTimer !== null) return;
+  healthCheckTimer = setInterval(() => {
+    runHealthCheck().catch((err: unknown) => {
+      logger.warn(`[Redis] Unhandled error in health check: ${String(err)}`);
+    });
+  }, HEALTH_CHECK_INTERVAL_MS);
+
+  // Prevent the timer from keeping the Node.js event loop alive during tests.
+  if (typeof healthCheckTimer.unref === "function") {
+    healthCheckTimer.unref();
+  }
+}
+
+/**
+ * Stop the background health-check loop (used during graceful shutdown and
+ * in tests).
+ */
+export function stopHealthCheck(): void {
+  if (healthCheckTimer !== null) {
+    clearInterval(healthCheckTimer);
+    healthCheckTimer = null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Redis singleton
+// ---------------------------------------------------------------------------
+
+/**
+ * Returns the singleton Redis client with exponential-backoff retry.
  */
 export function getRedis(): Redis {
   if (!instance) {
@@ -93,21 +337,25 @@ export function getRedis(): Redis {
       maxRetriesPerRequest: 2,
       lazyConnect: false,
       retryStrategy(times) {
-        // Exponential backoff capped at 3000ms
-        const delay = Math.min(times * 200, 3000);
-        console.log(`[Redis] Reconnect attempt #${times} in ${delay}ms...`);
+        const delay = Math.min(times * 200, 3_000);
+        logger.info(`[Redis] Reconnect attempt #${times} in ${delay}ms…`);
         return delay;
       },
     });
 
     instance.on("connect", () => {
-      console.log("[Redis] Connected to Redis successfully");
+      logger.info("[Redis] Connected to Redis successfully.");
       recordSuccess();
     });
 
     instance.on("error", (err) => {
       recordFailure(err);
     });
+
+    // Mark as disconnected until the first successful connect event.
+    if (redisStatus === "disconnected") {
+      redisStatus = "disconnected";
+    }
   }
   return instance;
 }
@@ -116,6 +364,7 @@ export function getRedis(): Redis {
  * Gracefully close the Redis connection (for tests / shutdown).
  */
 export async function closeRedis(): Promise<void> {
+  stopHealthCheck();
   if (instance) {
     try {
       await instance.quit();
@@ -125,6 +374,10 @@ export async function closeRedis(): Promise<void> {
     instance = null;
   }
   inMemoryStore.clear();
+  pendingMutations.length = 0;
+  redisStatus = "disconnected";
+  circuitState = "CLOSED";
+  consecutiveFailures = 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -136,8 +389,9 @@ export async function cacheSet(
   value: string,
   ttlSeconds?: number,
 ): Promise<boolean> {
-  if (getCircuitBreakerState() === "OPEN") {
-    return inMemorySet(key, value, ttlSeconds);
+  const inDegradedMode = getCircuitBreakerState() === "OPEN";
+  if (inDegradedMode) {
+    return inMemorySet(key, value, ttlSeconds, true);
   }
 
   try {
@@ -152,7 +406,7 @@ export async function cacheSet(
     return result === "OK";
   } catch (err) {
     recordFailure(err);
-    return inMemorySet(key, value, ttlSeconds);
+    return inMemorySet(key, value, ttlSeconds, true);
   }
 }
 
@@ -175,17 +429,17 @@ export async function cacheDel(...keys: string[]): Promise<number> {
   if (keys.length === 0) return 0;
 
   if (getCircuitBreakerState() === "OPEN") {
-    return inMemoryDel(...keys);
+    return inMemoryDel(keys, true);
   }
 
   try {
     const count = await getRedis().del(...keys);
-    inMemoryDel(...keys);
+    inMemoryDel(keys);
     recordSuccess();
     return count;
   } catch (err) {
     recordFailure(err);
-    return inMemoryDel(...keys);
+    return inMemoryDel(keys, true);
   }
 }
 
@@ -197,7 +451,7 @@ export async function acquireLock(
   if (getCircuitBreakerState() === "OPEN") {
     const existing = inMemoryGet(key);
     if (existing !== null) return false;
-    inMemorySet(key, value, Math.ceil(ttlMs / 1000));
+    inMemorySet(key, value, Math.ceil(ttlMs / 1000), true);
     return true;
   }
 
@@ -209,7 +463,7 @@ export async function acquireLock(
     recordFailure(err);
     const existing = inMemoryGet(key);
     if (existing !== null) return false;
-    inMemorySet(key, value, Math.ceil(ttlMs / 1000));
+    inMemorySet(key, value, Math.ceil(ttlMs / 1000), true);
     return true;
   }
 }
@@ -218,7 +472,7 @@ export async function incrBy(key: string, amount: number): Promise<number> {
   if (getCircuitBreakerState() === "OPEN") {
     const current = Number(inMemoryGet(key) || 0);
     const next = current + amount;
-    inMemorySet(key, String(next));
+    inMemorySet(key, String(next), undefined, true);
     return next;
   }
 
@@ -230,7 +484,7 @@ export async function incrBy(key: string, amount: number): Promise<number> {
     recordFailure(err);
     const current = Number(inMemoryGet(key) || 0);
     const next = current + amount;
-    inMemorySet(key, String(next));
+    inMemorySet(key, String(next), undefined, true);
     return next;
   }
 }
@@ -247,7 +501,7 @@ export async function getNumber(key: string): Promise<number> {
 export async function setExpiry(key: string, ttlSeconds: number): Promise<void> {
   if (getCircuitBreakerState() === "OPEN") {
     const existing = inMemoryGet(key);
-    if (existing !== null) inMemorySet(key, existing, ttlSeconds);
+    if (existing !== null) inMemorySet(key, existing, ttlSeconds, true);
     return;
   }
 
@@ -257,7 +511,7 @@ export async function setExpiry(key: string, ttlSeconds: number): Promise<void> 
   } catch (err) {
     recordFailure(err);
     const existing = inMemoryGet(key);
-    if (existing !== null) inMemorySet(key, existing, ttlSeconds);
+    if (existing !== null) inMemorySet(key, existing, ttlSeconds, true);
   }
 }
 
