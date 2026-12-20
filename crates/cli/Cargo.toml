@@ -77,3 +77,20 @@ predicates = "3"
 tempfile = "3"
 stellar-xdr = { workspace = true }
 insta = { version = "1.34", features = ["json"] }
+
+[package.metadata.deb]
+name = "prism"
+priority = "optional"
+section = "utils"
+assets = [
+  ["target/release/prism", "usr/bin/prism", "755"],
+  ["README.md", "usr/share/doc/prism/README", "644"],
+]
+extended-description = "Prism CLI — Soroban smart contract transaction debugger."
+
+[package.metadata.generate-rpm]
+name = "prism"
+assets = [
+  { source = "target/release/prism", dest = "/usr/bin/prism", mode = "0755" },
+  { source = "README.md", dest = "/usr/share/doc/prism/README", mode = "0644" },
+]

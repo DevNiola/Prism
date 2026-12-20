@@ -53,3 +53,12 @@ jobs:
       id-token: write
     with:
       release_tag: ${{ needs.release.outputs.release_tag }}
+
+  packages:
+    needs: release
+    if: needs.release.outputs.released == 'true'
+    uses: ./.github/workflows/package-release.yml
+    permissions:
+      contents: write
+    with:
+      release_tag: ${{ needs.release.outputs.release_tag }}

@@ -43,9 +43,18 @@ Prism is organized as a modular monorepo:
 
 ### Download Pre-built Binaries
 
-Pre-compiled, standalone CLI binaries for Linux (x86_64, aarch64), macOS (Apple Silicon, Intel), and Windows are attached to every release:
+Pre-compiled, standalone CLI binaries **and OS packages** for Linux (x86_64, aarch64), macOS (Apple Silicon, Intel), and Windows are attached to every release:
 
 👉 **[Download from Releases](https://github.com/DevNiola/Prism/releases)**
+
+| Platform | Format | Notes |
+|----------|--------|-------|
+| Linux x86_64 / aarch64 | `.deb` | Debian, Ubuntu, and derivatives |
+| Linux x86_64 / aarch64 | `.rpm` | Fedora, RHEL, openSUSE |
+| Windows x86_64 | `.zip` | Extract and add to PATH |
+| All | raw binary | Standalone executable |
+
+Each release also includes `all-sha256sums.txt` so you can verify every download. See [docs/installation.mdx](./docs/installation.mdx) for step-by-step instructions.
 
 ### Build from Source
 
