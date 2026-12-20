@@ -467,6 +467,81 @@ pub fn resolve_error_code(spec: &ContractSpec, error_code: u32) -> Option<&Contr
     spec.errors.iter().find(|e| e.code == error_code)
 }
 
+/// Resolution result when an error code is matched against a UDT entry in the
+/// contract spec rather than a `UdtErrorEnumV0` entry.
+#[derive(Debug, Clone)]
+pub struct UdtErrorResolution {
+    /// The resolved display name, e.g. `"ContractError::NotFound"`.
+    pub name: String,
+    /// Optional doc string from the matching case.
+    pub doc: Option<String>,
+    /// Kind of UDT that was matched.
+    pub kind: UdtKind,
+}
+
+/// Which kind of UDT produced the resolution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UdtKind {
+    /// Matched a `UdtEnumV0` case by discriminant value.
+    Enum,
+    /// Matched the index of a void `UdtUnionV0` case (soroban-sdk error union pattern).
+    UnionVariant,
+}
+
+/// Attempts to resolve an error code from UDT entries (`spec.enums` and
+/// `spec.unions`) when the standard `UdtErrorEnumV0` path produces no match.
+///
+/// # Matching rules
+///
+/// 1. **UDT enums** (`spec.enums`): scan every `ContractEnumDef` and look for
+///    a case whose `value` equals `error_code`.  Returns the first match as
+///    `"EnumName::CaseName"`.
+///
+/// 2. **UDT unions** (`spec.unions`): some soroban-sdk contracts expose errors
+///    as a union where each variant is a void case representing an error
+///    condition.  The case's *index* (0-based position in the case list) is
+///    used as the discriminant.  Returns `"UnionName::CaseName"` for the
+///    matching index.
+///
+/// Returns `None` when neither lookup produces a match so callers can fall
+/// back cleanly to the numeric representation without panicking.
+pub fn resolve_error_code_from_udt(
+    spec: &ContractSpec,
+    error_code: u32,
+) -> Option<UdtErrorResolution> {
+    // 1. Search plain UDT enums by discriminant value.
+    for enum_def in &spec.enums {
+        if let Some(case) = enum_def.cases.iter().find(|c| c.value == error_code) {
+            return Some(UdtErrorResolution {
+                name: format!("{}::{}", enum_def.name, case.name),
+                doc: case.doc.clone(),
+                kind: UdtKind::Enum,
+            });
+        }
+    }
+
+    // 2. Search UDT unions: treat the 0-based case index as the discriminant.
+    //    This matches the soroban-sdk convention where `#[contracterror]` on
+    //    a union emits the variant index as the wire error code.
+    for union_def in &spec.unions {
+        if let Some(case) = union_def
+            .cases
+            .iter()
+            .enumerate()
+            .find(|(idx, _)| *idx as u32 == error_code)
+            .map(|(_, c)| c)
+        {
+            return Some(UdtErrorResolution {
+                name: format!("{}::{}", union_def.name, case.name),
+                doc: case.doc.clone(),
+                kind: UdtKind::UnionVariant,
+            });
+        }
+    }
+
+    None
+}
+
 #[cfg(test)]
 fn leb128_encode(mut value: u64) -> Vec<u8> {
     let mut result = Vec::new();

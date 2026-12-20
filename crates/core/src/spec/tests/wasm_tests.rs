@@ -431,3 +431,276 @@ fn test_context_from_wasm_spec_outer_struct_items_field() {
         assert_eq!(items_field.type_name, "Vec<Inner>");
     }
 }
+
+// ── UDT error resolution fixture tests (Issue #754) ──────────────────────
+//
+// These tests build minimal WASM blobs with real `contractspecv0` custom
+// sections that contain UDT enum / union entries (the soroban-sdk style)
+// and verify end-to-end that:
+//
+//  1. `decode_contract_spec` populates `spec.enums` and `spec.unions`.
+//  2. `resolve_error_code_from_udt` returns the right name or `None`.
+//  3. The fallback path never panics.
+//  4. Roundtrip serialisation preserves UDT entries.
+
+fn udt_enum_entry_fixture(name: &str, cases: &[(&str, u32, &str)]) -> ScSpecEntry {
+    use stellar_xdr::curr::{ScSpecUdtEnumCaseV0, ScSpecUdtEnumV0};
+    let sc_cases: Vec<ScSpecUdtEnumCaseV0> = cases
+        .iter()
+        .map(|(n, v, doc)| ScSpecUdtEnumCaseV0 {
+            doc: (*doc).try_into().unwrap(),
+            name: (*n).try_into().unwrap(),
+            value: *v,
+        })
+        .collect();
+    ScSpecEntry::UdtEnumV0(ScSpecUdtEnumV0 {
+        doc: "".try_into().unwrap(),
+        lib: "".try_into().unwrap(),
+        name: name.try_into().unwrap(),
+        cases: sc_cases.try_into().unwrap(),
+    })
+}
+
+fn udt_void_union_entry_fixture(name: &str, case_names: &[&str]) -> ScSpecEntry {
+    use stellar_xdr::curr::{
+        ScSpecUdtUnionCaseVoidV0, ScSpecUdtUnionCaseV0, ScSpecUdtUnionV0,
+    };
+    let cases: Vec<ScSpecUdtUnionCaseV0> = case_names
+        .iter()
+        .map(|n| {
+            ScSpecUdtUnionCaseV0::VoidV0(ScSpecUdtUnionCaseVoidV0 {
+                doc: "".try_into().unwrap(),
+                name: (*n).try_into().unwrap(),
+            })
+        })
+        .collect();
+    ScSpecEntry::UdtUnionV0(ScSpecUdtUnionV0 {
+        doc: "".try_into().unwrap(),
+        lib: "".try_into().unwrap(),
+        name: name.try_into().unwrap(),
+        cases: cases.try_into().unwrap(),
+    })
+}
+
+#[test]
+fn udt_enum_error_codes_land_in_spec_enums() {
+    let entry = udt_enum_entry_fixture(
+        "ContractError",
+        &[
+            ("NotFound", 1, "Resource not found"),
+            ("Unauthorized", 2, ""),
+            ("InvalidAmount", 3, ""),
+        ],
+    );
+    let wasm = build_wasm_with_spec_entries(&[entry]);
+    let spec = decode_contract_spec(&wasm).expect("spec must decode");
+
+    // UDT enums go into spec.enums, not spec.errors.
+    assert_eq!(spec.enums.len(), 1);
+    assert_eq!(spec.enums[0].name, "ContractError");
+    assert_eq!(spec.enums[0].cases.len(), 3);
+    // spec.errors is populated only from UdtErrorEnumV0 entries.
+    assert!(spec.errors.is_empty());
+}
+
+#[test]
+fn resolve_udt_enum_error_codes_by_discriminant() {
+    use crate::spec::decoder::{resolve_error_code_from_udt, UdtKind};
+
+    let entry = udt_enum_entry_fixture(
+        "TokenError",
+        &[
+            ("BalanceTooLow", 10, "Not enough balance"),
+            ("Frozen", 20, ""),
+        ],
+    );
+    let wasm = build_wasm_with_spec_entries(&[entry]);
+    let spec = decode_contract_spec(&wasm).unwrap();
+
+    let res10 = resolve_error_code_from_udt(&spec, 10).expect("code 10 must resolve");
+    assert_eq!(res10.name, "TokenError::BalanceTooLow");
+    assert_eq!(res10.doc.as_deref(), Some("Not enough balance"));
+    assert_eq!(res10.kind, UdtKind::Enum);
+
+    let res20 = resolve_error_code_from_udt(&spec, 20).expect("code 20 must resolve");
+    assert_eq!(res20.name, "TokenError::Frozen");
+    assert_eq!(res20.kind, UdtKind::Enum);
+}
+
+#[test]
+fn resolve_udt_enum_unknown_code_returns_none() {
+    use crate::spec::decoder::resolve_error_code_from_udt;
+
+    let entry = udt_enum_entry_fixture("MyError", &[("One", 1, "")]);
+    let wasm = build_wasm_with_spec_entries(&[entry]);
+    let spec = decode_contract_spec(&wasm).unwrap();
+    assert!(resolve_error_code_from_udt(&spec, 99).is_none());
+}
+
+#[test]
+fn resolve_udt_returns_none_for_empty_spec() {
+    use crate::spec::decoder::{resolve_error_code_from_udt, ContractSpec};
+    use crate::spec::metadata::ContractMetadata;
+
+    let empty = ContractSpec {
+        errors: Vec::new(),
+        functions: Vec::new(),
+        structs: Vec::new(),
+        enums: Vec::new(),
+        unions: Vec::new(),
+        name: None,
+        version: None,
+        metadata: ContractMetadata::default(),
+    };
+    for code in [0u32, 1, u32::MAX] {
+        assert!(
+            resolve_error_code_from_udt(&empty, code).is_none(),
+            "empty spec must not panic for code {code}"
+        );
+    }
+}
+
+#[test]
+fn udt_void_union_lands_in_spec_unions() {
+    let entry = udt_void_union_entry_fixture("ErrorKind", &["Ok", "Overflow", "DivByZero"]);
+    let wasm = build_wasm_with_spec_entries(&[entry]);
+    let spec = decode_contract_spec(&wasm).unwrap();
+
+    assert_eq!(spec.unions.len(), 1);
+    assert_eq!(spec.unions[0].name, "ErrorKind");
+    assert_eq!(spec.unions[0].cases.len(), 3);
+}
+
+#[test]
+fn resolve_udt_union_error_codes_by_index() {
+    use crate::spec::decoder::{resolve_error_code_from_udt, UdtKind};
+
+    let entry = udt_void_union_entry_fixture("ErrorKind", &["Ok", "Overflow", "DivByZero"]);
+    let wasm = build_wasm_with_spec_entries(&[entry]);
+    let spec = decode_contract_spec(&wasm).unwrap();
+
+    let res0 = resolve_error_code_from_udt(&spec, 0).expect("index 0 must resolve");
+    assert_eq!(res0.name, "ErrorKind::Ok");
+    assert_eq!(res0.kind, UdtKind::UnionVariant);
+
+    let res1 = resolve_error_code_from_udt(&spec, 1).expect("index 1 must resolve");
+    assert_eq!(res1.name, "ErrorKind::Overflow");
+
+    let res2 = resolve_error_code_from_udt(&spec, 2).expect("index 2 must resolve");
+    assert_eq!(res2.name, "ErrorKind::DivByZero");
+}
+
+#[test]
+fn resolve_udt_union_out_of_range_index_returns_none() {
+    use crate::spec::decoder::resolve_error_code_from_udt;
+
+    let entry = udt_void_union_entry_fixture("ErrorKind", &["A", "B"]);
+    let wasm = build_wasm_with_spec_entries(&[entry]);
+    let spec = decode_contract_spec(&wasm).unwrap();
+    assert!(resolve_error_code_from_udt(&spec, 99).is_none());
+}
+
+#[test]
+fn standard_error_enum_takes_priority_over_udt_enum() {
+    use crate::spec::decoder::{resolve_error_code, resolve_error_code_from_udt};
+    use stellar_xdr::curr::{ScSpecUdtErrorEnumCaseV0, ScSpecUdtErrorEnumV0};
+
+    let error_enum_entry = ScSpecEntry::UdtErrorEnumV0(ScSpecUdtErrorEnumV0 {
+        doc: "".try_into().unwrap(),
+        lib: "".try_into().unwrap(),
+        name: "OfficialError".try_into().unwrap(),
+        cases: vec![ScSpecUdtErrorEnumCaseV0 {
+            doc: "official".try_into().unwrap(),
+            name: "OfficialCase".try_into().unwrap(),
+            value: 1,
+        }]
+        .try_into()
+        .unwrap(),
+    });
+    let udt_entry = udt_enum_entry_fixture("ShadowError", &[("ShadowCase", 1, "")]);
+    let wasm = build_wasm_with_spec_entries(&[error_enum_entry, udt_entry]);
+    let spec = decode_contract_spec(&wasm).unwrap();
+
+    // Standard (UdtErrorEnumV0) path wins via resolve_error_code.
+    let entry = resolve_error_code(&spec, 1).expect("standard path must find code 1");
+    assert_eq!(entry.name, "OfficialError::OfficialCase");
+
+    // UDT path still resolves but is secondary.
+    let udt_res = resolve_error_code_from_udt(&spec, 1).expect("udt path also resolves");
+    assert_eq!(udt_res.name, "ShadowError::ShadowCase");
+}
+
+#[test]
+fn udt_enum_roundtrips_through_serde_json() {
+    let entry = udt_enum_entry_fixture(
+        "Status",
+        &[("Active", 0, "Active status"), ("Paused", 1, "")],
+    );
+    let wasm = build_wasm_with_spec_entries(&[entry]);
+    let spec = decode_contract_spec(&wasm).unwrap();
+
+    let json = serde_json::to_string(&spec).expect("spec serialises");
+    let restored: crate::spec::decoder::ContractSpec =
+        serde_json::from_str(&json).expect("spec deserialises");
+
+    assert_eq!(restored.enums.len(), 1);
+    assert_eq!(restored.enums[0].name, "Status");
+    assert_eq!(restored.enums[0].cases[0].name, "Active");
+    assert_eq!(restored.enums[0].cases[0].doc.as_deref(), Some("Active status"));
+    assert_eq!(restored.enums[0].cases[1].name, "Paused");
+}
+
+#[test]
+fn udt_union_roundtrips_through_serde_json() {
+    let entry = udt_void_union_entry_fixture("MyUnion", &["VariantA", "VariantB", "VariantC"]);
+    let wasm = build_wasm_with_spec_entries(&[entry]);
+    let spec = decode_contract_spec(&wasm).unwrap();
+
+    let json = serde_json::to_string(&spec).expect("spec serialises");
+    let restored: crate::spec::decoder::ContractSpec =
+        serde_json::from_str(&json).expect("spec deserialises");
+
+    assert_eq!(restored.unions.len(), 1);
+    assert_eq!(restored.unions[0].name, "MyUnion");
+    assert_eq!(restored.unions[0].cases.len(), 3);
+    assert_eq!(restored.unions[0].cases[2].name, "VariantC");
+}
+
+#[test]
+fn udt_enum_resolve_after_bincode_roundtrip() {
+    use crate::spec::decoder::resolve_error_code_from_udt;
+
+    let entry = udt_enum_entry_fixture(
+        "VaultError",
+        &[("Locked", 7, "Vault is locked"), ("Empty", 8, "")],
+    );
+    let wasm = build_wasm_with_spec_entries(&[entry]);
+    let spec = decode_contract_spec(&wasm).unwrap();
+
+    let bytes = bincode::serialize(&spec).expect("bincode serialize");
+    let restored: crate::spec::decoder::ContractSpec =
+        bincode::deserialize(&bytes).expect("bincode deserialize");
+
+    let res = resolve_error_code_from_udt(&restored, 7)
+        .expect("code 7 must resolve after roundtrip");
+    assert_eq!(res.name, "VaultError::Locked");
+    assert_eq!(res.doc.as_deref(), Some("Vault is locked"));
+}
+
+#[test]
+fn udt_union_resolve_after_bincode_roundtrip() {
+    use crate::spec::decoder::{resolve_error_code_from_udt, UdtKind};
+
+    let entry = udt_void_union_entry_fixture("TxError", &["Success", "Reverted", "OutOfGas"]);
+    let wasm = build_wasm_with_spec_entries(&[entry]);
+    let spec = decode_contract_spec(&wasm).unwrap();
+
+    let bytes = bincode::serialize(&spec).expect("bincode serialize");
+    let restored: crate::spec::decoder::ContractSpec =
+        bincode::deserialize(&bytes).expect("bincode deserialize");
+
+    let res = resolve_error_code_from_udt(&restored, 2)
+        .expect("index 2 must resolve after roundtrip");
+    assert_eq!(res.name, "TxError::OutOfGas");
+    assert_eq!(res.kind, UdtKind::UnionVariant);
+}

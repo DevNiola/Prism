@@ -1,7 +1,7 @@
 use crate::cache::store::{CacheCategory, CacheStore};
 use crate::error::{GratError, GratResult};
 use crate::rpc::SorobanRpcClient;
-use crate::spec::decoder::{decode_contract_spec, resolve_error_code};
+use crate::spec::decoder::{decode_contract_spec, resolve_error_code, resolve_error_code_from_udt};
 use crate::types::address::Address;
 use crate::types::config::NetworkConfig;
 use crate::xdr::codec::XdrCodec;
@@ -69,15 +69,26 @@ impl ContractErrorResolver {
         // Parse WASM spec
         let spec = decode_contract_spec(&wasm_bytes)?;
 
-        // Resolve error code
+        // Resolve error code — first try the UdtErrorEnumV0 (spec.errors) path.
         if let Some(entry) = resolve_error_code(&spec, error_code) {
             let doc = entry.doc.clone().or_else(|| {
                 spec.metadata.get_error_doc(&entry.name)
             }).or_else(|| {
                 spec.metadata.get_error_doc(&error_code.to_string())
             });
-            Ok((entry.name.clone(), doc))
-        } else if let Some(doc) = spec.metadata.get_error_doc(&error_code.to_string()) {
+            return Ok((entry.name.clone(), doc));
+        }
+
+        // Fall back to UDT enum / union entries (soroban-sdk style).
+        if let Some(udt) = resolve_error_code_from_udt(&spec, error_code) {
+            let doc = udt.doc.clone()
+                .or_else(|| spec.metadata.get_error_doc(&udt.name))
+                .or_else(|| spec.metadata.get_error_doc(&error_code.to_string()));
+            return Ok((udt.name, doc));
+        }
+
+        // Neither path matched — check metadata-only doc fallback.
+        if let Some(doc) = spec.metadata.get_error_doc(&error_code.to_string()) {
             Ok((error_code.to_string(), Some(doc)))
         } else {
             Err(GratError::SpecError(format!(
