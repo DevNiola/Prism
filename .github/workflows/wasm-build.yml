@@ -14,6 +14,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 env:
   CARGO_TERM_COLOR: always
@@ -123,8 +124,33 @@ jobs:
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
+      - name: Check WASM package contents
+        working-directory: pkg
+        run: |
+          echo "=== Packed tarball contents ==="
+          npm pack --dry-run 2>&1 | tee /tmp/wasm-pack-contents.txt
+          # Verify required files are present
+          for required in package.json README.md; do
+            if ! grep -q "$required" /tmp/wasm-pack-contents.txt; then
+              echo "ERROR: required file $required missing from package" >&2
+              exit 1
+            fi
+          done
+          # Verify .wasm file is present
+          if ! grep -qE '\.wasm$' /tmp/wasm-pack-contents.txt; then
+            echo "ERROR: no .wasm file found in package" >&2
+            exit 1
+          fi
+          # Verify no unexpected top-level files
+          unexpected=$(grep -vE '\.(wasm|js|ts|json|md|txt|toml)$' /tmp/wasm-pack-contents.txt | grep -v 'npm notice' | grep -v '^$' || true)
+          if [ -n "$unexpected" ]; then
+            echo "WARNING: unexpected files in package:" >&2
+            echo "$unexpected" >&2
+          fi
+          echo "Content check passed."
+
       - name: Publish the verified package to npm
         working-directory: pkg
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish --access public
+        run: npm publish --access public --provenance

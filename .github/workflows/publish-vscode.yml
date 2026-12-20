@@ -11,6 +11,9 @@ jobs:
   publish:
     name: Build and Publish VS Code Extension
     runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
 
     steps:
       - name: Checkout repository
@@ -47,6 +50,36 @@ jobs:
           name: vscode-extension
           path: extensions/vscode/*.vsix
           retention-days: 30
+
+      - name: Verify .vsix contents and manifest
+        working-directory: extensions/vscode
+        run: |
+            VSIX=$(ls *.vsix | head -1)
+            if [ -z "$VSIX" ]; then
+              echo "ERROR: no .vsix file found" >&2
+              exit 1
+            fi
+            echo "Inspecting $VSIX"
+            # List contents of the vsix (it is a zip)
+            unzip -l "$VSIX" | tee /tmp/vsix-contents.txt
+            # Check required files are present
+            for required in extension/package.json extension/README.md; do
+              if ! grep -q "$required" /tmp/vsix-contents.txt; then
+                echo "ERROR: required file $required missing from .vsix" >&2
+                exit 1
+              fi
+            done
+            # Verify manifest fields via vsce
+            vsce show --packagePath "$VSIX" 2>/dev/null || true
+            # Validate package.json has required fields
+            node -e "
+              const pkg = require('./package.json');
+              const required = ['name', 'version', 'publisher', 'engines', 'main'];
+              const missing = required.filter(f => !pkg[f]);
+              if (missing.length) { console.error('Missing manifest fields:', missing.join(', ')); process.exit(1); }
+              console.log('Manifest OK: name=%s version=%s publisher=%s', pkg.name, pkg.version, pkg.publisher);
+            "
+            echo "VSIX verification passed."
 
       - name: Publish to VS Code Marketplace
         working-directory: extensions/vscode
