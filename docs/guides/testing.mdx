@@ -1,0 +1,213 @@
+---
+title: "Testing Guide"
+description: "Which test suite to extend for a given change, how to run each suite, and how to add new fixtures and regression cases."
+---
+
+## Overview
+
+Grat has five test suites spread across the monorepo. Each guards a distinct layer of the system:
+
+| Suite | Location | Runner | What it guards |
+|---|---|---|---|
+| [Rust unit tests](#rust-unit-tests) | `crates/*/src/**` | `cargo test` | Individual functions and modules inside `grat-core` and `grat-cli` |
+| [CLI integration tests](#cli-integration-tests) | `crates/cli/tests/integration/` | `cargo test` | End-to-end CLI command behaviour against a mock RPC server |
+| [Server unit tests](#server-unit-tests) | `apps/server/src/__tests__/` | `pnpm vitest` | Server-side logic (budget, cache, dedup) with mocked Redis |
+| [Taxonomy linter](#taxonomy-linter) | `scripts/lint_taxonomy.sh` | `bash` / `cargo` | TOML schema correctness for all taxonomy data files |
+| [Workspace-level fixture stubs](#fixture-stubs) | `tests/` | — | Canonical transaction fixture files shared across suites |
+
+---
+
+## Rust unit tests
+
+**Location:** Inline `#[test]` and `#[tokio::test]` blocks throughout `crates/core/src/` and `crates/cli/src/`
+
+**Code guarded:**
+- `crates/core/src/rpc/` — RPC transport, metrics, retry logic
+- `crates/core/src/taxonomy/` — linter rules, loader, schema deserialization
+- `crates/core/src/cache/` — memory, disk, WASM, and async cache layers
+- `crates/core/src/decode/` — decode context, JSON↔ScVal conversion, roundtrip parsing
+- `crates/core/src/spec/` — WASM spec decoder, type resolver, roundtrip XDR
+- `crates/cli/src/` — config loading, output renderers
+
+**Run all Rust tests:**
+
+```bash
+cargo test --workspace --all-features
+```
+
+**Run tests for one crate:**
+
+```bash
+cargo test -p grat-core
+cargo test -p grat-cli
+```
+
+**Run a specific test by name:**
+
+```bash
+cargo test -p grat-core rpc::metrics::tests::record_rpc_http_error_tracks_500_and_429
+```
+
+**When to extend:** Add a Rust unit test when you change a function in `grat-core` or `grat-cli`. Place the test in the same file as the function under a `#[cfg(test)] mod tests { … }` block.
+
+---
+
+## CLI integration tests
+
+**Location:** `crates/cli/tests/integration/decode_test.rs`
+
+**Code guarded:** The full `grat decode` command loop — argument parsing, RPC call, XDR decode, taxonomy lookup, and JSON/human output formatting.
+
+The tests spawn a local TCP mock server that returns pre-built HTTP responses, then invoke the compiled `grat` binary with `assert_cmd::Command` and assert on stdout content.
+
+**Run:**
+
+```bash
+cargo test -p grat-cli --test decode_test
+```
+
+**Run a specific test case:**
+
+```bash
+cargo test -p grat-cli --test decode_test test_decode_command_loop_success
+```
+
+**When to extend:** Add an integration test when you change a CLI command's output format, argument parsing, or RPC call pattern. Use the `spawn_mock_server` / `http_response` helpers already in the file, and use `build_envelope_xdr` / `build_result_xdr` / `build_meta_xdr` to construct valid XDR payloads.
+
+**Adding a new test case:**
+
+```rust
+#[tokio::test]
+async fn test_decode_my_new_scenario() {
+    let tx_hash = "myhash-scenario";
+    let body = get_transaction_response(tx_hash, false); // true = SUCCESS, false = FAILED
+    let response = http_response(200, "OK", &body);
+    let addr = spawn_mock_server(vec![response]).await;
+
+    let mut cmd = Command::cargo_bin("grat").unwrap();
+    cmd.args(["decode", tx_hash, "--offline", "--output", "json",
+              "--rpc-url", &format!("http://{}", addr)]);
+
+    let assert = cmd.assert().success();
+    let output = String::from_utf8_lossy(&assert.get_output().stdout);
+    assert!(output.contains("error_category"));
+}
+```
+
+---
+
+## Server unit tests
+
+**Location:** `apps/server/src/__tests__/`
+
+| File | What it tests |
+|---|---|
+| `budget.test.ts` | Token budget enforcement — hourly/daily limits, concurrency cap, `BudgetExceededError`, `ConcurrencyLimitError` |
+| `cache.test.ts` | AI response cache — set, get, TTL expiry, `invalidateByTxHash`, `clearAll` |
+| `dedup.test.ts` | Request deduplication — `fingerprint` hashing, lock acquisition, dedup window |
+
+All three files mock Redis with Vitest's `vi.mock` so no running Redis instance is needed.
+
+**Run all server tests:**
+
+```bash
+pnpm --filter grat-server exec vitest run
+```
+
+**Watch mode (during development):**
+
+```bash
+pnpm --filter grat-server exec vitest
+```
+
+**Run one test file:**
+
+```bash
+pnpm --filter grat-server exec vitest run src/__tests__/budget.test.ts
+```
+
+**When to extend:** Add a server test when you change `budget/`, `cache/`, or `dedup/` logic. Follow the existing mock pattern — import `vi.mock` for Redis at the top of the file, then write `describe` / `it` blocks with `expect` assertions.
+
+---
+
+## Taxonomy linter
+
+**Location:** `scripts/lint_taxonomy.sh` → invokes `cargo run --bin taxonomy_linter`
+
+**Code guarded:** Every `*.toml` file in `crates/core/src/taxonomy/data/`
+
+**Run:**
+
+```bash
+bash scripts/lint_taxonomy.sh
+```
+
+The linter exits 0 when all files pass. Any violation — unknown field, duplicate code, string too short, invalid category — is printed to stderr and the script exits 1.
+
+**When to run:** Always run after editing a taxonomy TOML file, before opening a pull request.
+
+For the full list of validated rules and the new-error checklist, see the [Taxonomy Build Pipeline](/guides/taxonomy-pipeline) guide.
+
+---
+
+## Fixture stubs
+
+**Location:** `tests/fixtures/transactions/`
+
+These JSON files represent canonical failing Soroban transactions. They are used as reference inputs in integration tests and in the API reference examples.
+
+| File | Error type | XDR result |
+|---|---|---|
+| `contract_error.json` | Contract logic error (code 3) | `AAAAAAAAAGT/////AAAAAQAAAAAAAAAB////8QAAAAM=` |
+| `auth_failed.json` | Auth failure with diagnostic event | `AAAAAAAAAGT/////AAAAAQAAAAAAAAAB////9AAAAAA=` |
+| `budget_exceeded.json` | CPU budget overflow with diagnostic event | `AAAAAAAAAGT/////AAAAAQAAAAAAAAAB////+wAAAAA=` |
+
+### Fixture format
+
+```json
+{
+  "status": "FAILED",
+  "hash": "<64-char hex>",
+  "ledger": 50000,
+  "resultXdr": "<base64 TransactionResult XDR>",
+  "diagnosticEvents": [
+    {
+      "type": "budget",
+      "data": { "category": "cpu", "used": 100000000, "limit": 50000000 }
+    }
+  ],
+  "contractId": "<optional strkey contract address>"
+}
+```
+
+### Capturing a new fixture
+
+To add a fixture for a new error scenario:
+
+1. Find a real failing transaction on testnet (using Stellar Expert or the Grat web app).
+2. Run `grat decode <TX_HASH> --output json > tests/fixtures/transactions/<name>.json` to capture the full decoded report.
+3. Trim the output to only the fields above (status, hash, ledger, resultXdr, diagnosticEvents, contractId).
+4. Add an entry to this table and reference the fixture in the relevant integration test.
+
+---
+
+## CI mapping
+
+Both CI workflows run on every push to `main` and on all pull requests.
+
+| Workflow | File | Suites it runs |
+|---|---|---|
+| **Rust CI** | `.github/workflows/rust-ci.yml` | Rust unit tests (`cargo test --workspace --all-features`), Clippy, rustfmt check — runs on Ubuntu and macOS |
+| **CI** | `.github/workflows/ci.yml` | Rust unit tests, taxonomy linter (`bash scripts/lint_taxonomy.sh`), Node lint, typecheck, web build, server build |
+
+The taxonomy linter runs in the main `ci.yml` workflow as the `Lint taxonomy TOML` step. It must pass before the Rust test step runs.
+
+Server unit tests (Vitest) are not currently wired into CI — they run locally with `pnpm --filter grat-server exec vitest run`.
+
+### Adding a new taxonomy or decode regression case
+
+1. Reproduce the failing scenario locally and capture the transaction XDR.
+2. Add a fixture file to `tests/fixtures/transactions/`.
+3. Add a `#[tokio::test]` case in `crates/cli/tests/integration/decode_test.rs` using `spawn_mock_server` with the fixture's `resultXdr` as the RPC response body.
+4. Run `cargo test -p grat-cli --test decode_test` locally to confirm the test passes.
+5. Commit both the fixture and the test in the same pull request.
