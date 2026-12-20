@@ -1,11 +1,44 @@
 name: CI
+
 on:
   push:
     branches: ["main", "master"]
+    paths:
+      - "crates/**"
+      - "apps/**"
+      - "extensions/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - "package.json"
+      - "scripts/**"
+      - "taxonomy/**"
+      - ".github/workflows/ci.yml"
   pull_request:
     branches: ["main", "master"]
+    paths:
+      - "crates/**"
+      - "apps/**"
+      - "extensions/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - "package.json"
+      - "scripts/**"
+      - "taxonomy/**"
+      - ".github/workflows/ci.yml"
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
+
 jobs:
   rust_checks:
     name: Rust Checks
@@ -103,4 +136,4 @@ jobs:
         run: pnpm run build:server
       - name: Build VSCode Extension
         run: pnpm run build:vscode
-        continue-on-error: true # Might require vsce or specific environment
+        continue-on-error: true

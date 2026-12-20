@@ -1,0 +1,11 @@
+{
+  "required_status_checks": [
+    "Rust CI (ubuntu-latest)",
+    "Rust CI (macos-latest)",
+    "TypeScript Checks",
+    "Build, Test, and Publish WASM",
+    "Rust Checks",
+    "Node & Web Checks"
+  ],
+  "notes": "Jobs that are skipped via path filters report as skipped (neutral), which satisfies branch protection when 'required' checks are skipped. Concurrency groups cancel superseded runs per branch/PR."
+}
