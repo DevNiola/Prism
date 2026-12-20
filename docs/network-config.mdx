@@ -1,0 +1,85 @@
+---
+title: "Network Configuration"
+description: "Configure RPC endpoints, timeouts, and network presets for Grat."
+---
+
+## Overview
+
+Grat resolves a `NetworkConfig` before making any RPC call. The config carries the endpoint URL and per-request timeout. You can supply it via CLI flag, config file, or the Rust API.
+
+---
+
+## `NetworkConfig` fields
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `rpc_url` | `String` | — (required) | Full URL of the Soroban RPC node, e.g. `https://soroban-testnet.stellar.org` |
+| `request_timeout_secs` | `u64` | `30` | Maximum seconds to wait for a single HTTP response |
+
+```rust
+pub struct NetworkConfig {
+    pub rpc_url: String,
+    pub request_timeout_secs: u64,
+}
+```
+
+---
+
+## Known network endpoints
+
+| Network | Endpoint |
+|---|---|
+| **Testnet** | `https://soroban-testnet.stellar.org` |
+| **Mainnet** | `https://mainnet.stellar.validationcloud.io/v1/<API_KEY>` |
+| **Futurenet** | `https://rpc-futurenet.stellar.org` |
+
+Public nodes may impose rate limits. For high-volume use, run your own node or use a provider that issues API keys.
+
+---
+
+## CLI flag
+
+Pass `--rpc-url` to any command to override the endpoint for that invocation:
+
+```bash
+grat decode <TX_HASH> --rpc-url https://soroban-testnet.stellar.org
+grat trace  <TX_HASH> --rpc-url https://mainnet.stellar.validationcloud.io/v1/<API_KEY>
+```
+
+---
+
+## Config file
+
+Grat reads `~/.grat/config.toml` on startup. Network settings live under the `[network]` table:
+
+```toml
+[network]
+rpc_url = "https://soroban-testnet.stellar.org"
+request_timeout_secs = 30
+```
+
+A workspace-local config at `.grat/config.toml` (relative to the current directory) takes precedence over the user-level file.
+
+---
+
+## Rust API
+
+```rust
+use grat_core::network::NetworkConfig;
+use grat_core::rpc::SorobanRpcClient;
+
+let config = NetworkConfig {
+    rpc_url: "https://soroban-testnet.stellar.org".into(),
+    request_timeout_secs: 60,
+};
+
+let client = SorobanRpcClient::new(&config);
+// Or override the timeout after construction:
+let client = SorobanRpcClient::new(&config).with_timeout(60);
+```
+
+---
+
+## Retry and backoff
+
+For the full retry policy, backoff parameters, and error classification, see [RPC Client: Retry, Backoff & Error Semantics](/guides/rpc-client).

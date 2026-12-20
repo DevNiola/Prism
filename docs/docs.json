@@ -16,7 +16,7 @@
         "groups": [
           {
             "group": "Getting Started",
-            "pages": ["introduction", "installation", "quickstart", "roadmap"]
+            "pages": ["introduction", "installation", "quickstart", "network-config", "roadmap"]
           },
           {
             "group": "Core Concepts",
@@ -78,7 +78,8 @@
               "guides/debugging-transactions",
               "guides/resource-optimization",
               "guides/regression-testing",
-              "guides/contributing-taxonomy"
+              "guides/contributing-taxonomy",
+              "guides/rpc-client"
             ]
           }
         ]
