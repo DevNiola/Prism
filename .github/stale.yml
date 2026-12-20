@@ -1,3 +1,15 @@
+# Stale issue/PR policy
+# Docs: https://github.com/actions/stale
+#
+# Two-stage lifecycle:
+#   1. After days-before-*-stale days of inactivity, the stale label is added
+#      and a warning comment is posted.
+#   2. After days-before-*-close additional days without activity, the item
+#      is closed with a closing comment.
+#
+# Items with any exempt label, an open milestone, or posted by an exempt
+# author are never marked stale and never auto-closed.
+
 days-before-issue-stale: 30
 days-before-issue-close: 7
 days-before-pr-stale: 30
@@ -5,24 +17,66 @@ days-before-pr-close: 7
 
 stale-issue-label: stale
 stale-pr-label: stale
-exempt-issue-labels: pinned, security, Stellar Wave
-exempt-pr-labels: pinned, security
 
+# Labels that prevent an issue or PR from ever being marked stale.
+exempt-issue-labels: >-
+  pinned,
+  security,
+  dependencies,
+  roadmap,
+  blocked,
+  Stellar Wave
+exempt-pr-labels: >-
+  pinned,
+  security,
+  dependencies,
+  roadmap,
+  blocked,
+  do-not-merge
+
+# Items assigned to an open milestone are never touched.
+exempt-milestones: true
+
+# Bot/automation authors are exempt to avoid cross-triggering.
+exempt-authors: >-
+  dependabot[bot],
+  renovate[bot],
+  github-actions[bot]
+
+# ── Warning messages (stage 1) ───────────────────────────────────────────────
 stale-issue-message: >-
-  This issue has been inactive for 30 days and is now marked as stale. It will
-  be closed in 7 days if there is no further activity. Comment or update the
-  issue to keep it open.
+  This issue has been inactive for 30 days and is now marked **stale**.
+  It will be closed in 7 days unless there is further activity.
+
+  To keep it open:
+  - Leave a comment with an update or a question.
+  - Remove the `stale` label.
+  - Add an exempt label (`pinned`, `security`, `dependencies`, `roadmap`, or `blocked`).
+  - Assign it to a milestone.
+
+stale-pr-message: >-
+  This pull request has been inactive for 30 days and is now marked **stale**.
+  It will be closed in 7 days unless there is further activity.
+
+  To keep it open:
+  - Push a commit or leave a review comment.
+  - Remove the `stale` label.
+  - Add an exempt label (`pinned`, `security`, `dependencies`, `roadmap`, or `blocked`).
+  - Assign it to a milestone.
+
+# ── Closing messages (stage 2) ───────────────────────────────────────────────
 close-issue-message: >-
   This issue was closed because it remained inactive for 7 days after being
-  marked stale. Reopen it or create a new issue if the problem is still
-  relevant.
-stale-pr-message: >-
-  This pull request has been inactive for 30 days and is now marked as stale.
-  It will be closed in 7 days if there is no further activity. Comment or
-  update the pull request to keep it open.
+  marked stale. If the problem is still relevant, please reopen it or file a
+  new issue with updated context.
+
 close-pr-message: >-
   This pull request was closed because it remained inactive for 7 days after
-  being marked stale. Reopen it if the change is still needed.
+  being marked stale. If the change is still needed, please reopen it or open
+  a fresh pull request rebased on `main`.
 
+# Remove the stale label as soon as the item is updated.
 remove-stale-when-updated: true
+
+# Keep branches; let contributors decide whether to delete them.
 delete-branch: false
