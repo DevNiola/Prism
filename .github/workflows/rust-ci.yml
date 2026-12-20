@@ -3,8 +3,24 @@ name: Rust CI
 on:
   push:
     branches: ["main", "master"]
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/rust-ci.yml"
   pull_request:
     branches: ["main", "master"]
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/rust-ci.yml"
+
+concurrency:
+  group: rust-ci-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -29,11 +45,15 @@ jobs:
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
 
+      # Shared Cargo registry + per-matrix-leg target dir.
+      # Key: Cargo.lock hash + OS + weekly epoch (prunes stale entries weekly).
       - name: Cache Cargo registry and target directory
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: "rust-ci-${{ matrix.os }}"
+          shared-key: "rust-ci-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-targets: true
+          cache-all-crates: true
 
       - name: Check formatting
         run: cargo fmt --all -- --check

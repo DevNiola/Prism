@@ -6,6 +6,7 @@ on:
     paths:
       - "apps/web/**"
       - "apps/server/**"
+      - "extensions/**"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
       - "package.json"
@@ -15,10 +16,15 @@ on:
     paths:
       - "apps/web/**"
       - "apps/server/**"
+      - "extensions/**"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
       - "package.json"
       - ".github/workflows/ts-ci.yml"
+
+concurrency:
+  group: ts-ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   ts-ci:
@@ -39,6 +45,8 @@ jobs:
         with:
           version: "9"
 
+      # pnpm store keyed on lockfile hash; restore-key provides fallback.
+      # Cache is split per OS to avoid cross-platform contamination.
       - name: Get pnpm store directory
         id: pnpm-cache
         shell: bash
