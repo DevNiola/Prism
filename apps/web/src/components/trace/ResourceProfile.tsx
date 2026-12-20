@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react";
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import Skeleton from "@/components/shared/Skeleton";
+import GlossaryTerm from "@/components/shared/GlossaryTerm";
+import GlossaryText from "@/components/shared/GlossaryText";
 import { getBudgetThresholds } from "@/lib/api";
 import type { BudgetThresholds, ResourceProfileResponse } from "@/lib/api";
 
@@ -17,12 +19,14 @@ function ResourceBar({
   limit,
   threshold,
   unit,
+  glossarySlug,
 }: {
   label: string;
   used?: number;
   limit?: number;
   threshold: number;
   unit: string;
+  glossarySlug?: string;
 }) {
   if (used === undefined && limit === undefined) return null;
 
@@ -43,7 +47,13 @@ function ResourceBar({
   return (
     <div role="group" aria-label={`${label}: ${exact(used)} used, ${exact(limit)} limit`}>
       <div className="flex flex-wrap justify-between gap-x-2 text-sm">
-        <span className="font-semibold text-gray-800">{label}</span>
+        <span className="font-semibold text-gray-800">
+          {glossarySlug ? (
+            <GlossaryTerm slug={glossarySlug}>{label}</GlossaryTerm>
+          ) : (
+            label
+          )}
+        </span>
         <span className="text-gray-600">{status}</span>
       </div>
       <ResponsiveContainer width="100%" height={24}>
@@ -113,12 +123,15 @@ function ResourceChart({ profile }: { profile: ResourceProfileResponse }) {
 
   return (
     <div className="bg-white rounded-lg shadow p-6">
-      <h2 className="text-xl font-semibold mb-4">Resource Profile</h2>
+      <h2 className="text-xl font-semibold mb-1">Resource Profile</h2>
+      <p className="mb-4 text-sm text-gray-500">
+        <GlossaryText text="Each bar compares consumed resources against the transaction budget limits for CPU instructions and memory bytes." />
+      </p>
       <div className="space-y-6">
         <ResourceBar label="CPU Instructions" used={profile.cpu_used} limit={profile.cpu_limit}
-          threshold={thresholds.cpu} unit="instructions" />
+          threshold={thresholds.cpu} unit="instructions" glossarySlug="budget" />
         <ResourceBar label="Memory" used={profile.memory_used} limit={profile.memory_limit}
-          threshold={thresholds.memory} unit="bytes" />
+          threshold={thresholds.memory} unit="bytes" glossarySlug="budget" />
         <ResourceBar label="Read Bytes" used={profile.read_bytes} limit={profile.read_limit}
           threshold={90} unit="bytes" />
         <ResourceBar label="Write Bytes" used={profile.write_bytes} limit={profile.write_limit}

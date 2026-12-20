@@ -4,6 +4,7 @@ import { useState, useEffect } from "react";
 import contractTaxonomy from "../../lib/contract-taxonomy.json";
 import { initWasm } from "@/lib/wasm";
 import ErrorBoundary from "../shared/ErrorBoundary";
+import GlossaryText from "@/components/shared/GlossaryText";
 import { useNetworkStore } from "@/store/network";
 import type { ContractErrorInfo, Network } from "@/lib/types";
 
@@ -129,7 +130,7 @@ export function ContractErrorInfoPanel({ info }: { info: ContractErrorInfo }) {
                   Documentation
                 </span>
                 <p className="text-sm text-slate-300 leading-relaxed whitespace-pre-wrap">
-                  {info.doc_comment}
+                  <GlossaryText text={info.doc_comment} />
                 </p>
               </div>
             )}
@@ -267,7 +268,9 @@ export function ContractErrorViewContent() {
             <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">
               Summary
             </h4>
-            <p className="text-slate-300 text-sm">{activeError.summary}</p>
+            <p className="text-slate-300 text-sm">
+              <GlossaryText text={activeError.summary} />
+            </p>
           </div>
 
           <div className="mb-4">
@@ -275,7 +278,7 @@ export function ContractErrorViewContent() {
               Detailed Explanation
             </h4>
             <p className="text-slate-400 text-sm leading-relaxed">
-              {activeError.detailed_explanation}
+              <GlossaryText text={activeError.detailed_explanation} />
             </p>
           </div>
 
@@ -290,8 +293,10 @@ export function ContractErrorViewContent() {
                     key={i}
                     className="text-sm text-slate-300 flex items-start gap-2"
                   >
-                    <span className="text-red-400 mt-1">•</span>
-                    <span>{cause.description}</span>
+                    <span aria-hidden="true" className="text-red-400 mt-1">•</span>
+                    <span>
+                      <GlossaryText text={cause.description} />
+                    </span>
                   </li>
                 ))}
               </ul>
@@ -308,7 +313,9 @@ export function ContractErrorViewContent() {
                     className="text-sm text-slate-300 flex items-start gap-2"
                   >
                     <span className="text-emerald-400 mt-1">✓</span>
-                    <span>{fix.description}</span>
+                    <span>
+                      <GlossaryText text={fix.description} />
+                    </span>
                   </li>
                 ))}
               </ul>

@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import Skeleton from "@/components/shared/Skeleton";
+import GlossaryText from "@/components/shared/GlossaryText";
 import type { SuggestedFix } from "@/lib/types";
 
 interface SuggestedFixesProps {
@@ -81,7 +82,7 @@ export default function SuggestedFixes({ fixes = [], loading }: SuggestedFixesPr
                   </span>
                   <div className="min-w-0">
                     <p className="text-sm leading-relaxed text-slate-200">
-                      {fix.description}
+                      <GlossaryText text={fix.description} />
                     </p>
                     <div className="mt-3 flex flex-wrap items-center gap-2">
                       <span
