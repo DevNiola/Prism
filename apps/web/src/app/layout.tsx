@@ -5,6 +5,7 @@ import {
   themeScript,
 } from "@/components/shared/ThemeProvider";
 import "./globals.css";
+import ToastContainer from "@/components/shared/Toast";
 
 export const metadata: Metadata = {
   title: "Grat — Soroban Transaction Debugger",
