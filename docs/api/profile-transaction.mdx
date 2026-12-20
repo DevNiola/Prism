@@ -1,12 +1,80 @@
 ---
 title: "profile_transaction"
-description: "Analyzes resource hotspots."
+description: "Identify resource hotspots and budget-critical call frames from an execution trace."
 ---
+
+## Signature
 
 ```rust
 pub fn profile_transaction(
-    trace: &TraceTimeline
+    trace: &TraceTimeline,
 ) -> Result<ResourceProfile, GratError>
 ```
 
-Post-processes an execution trace to identify the most expensive operations and budget-critical segments.
+## Description
+
+Post-processes an execution trace produced by `replay_transaction` to aggregate resource usage across all call frames. It identifies which sub-calls consumed the most CPU instructions or memory, and flags any frames that pushed usage above 80% of the budget limit.
+
+The returned `ResourceProfile` is also embedded inside `TraceTimeline` after a replay, so you typically only call this function directly if you have a trace from a previous session and want a fresh profile summary.
+
+## Parameters
+
+| Parameter | Type | Description |
+|---|---|---|
+| `trace` | `&TraceTimeline` | Execution trace returned by `replay_transaction` |
+
+## Return value
+
+```rust
+pub struct ResourceProfile {
+    pub cpu_used:     u64,
+    pub cpu_limit:    u64,
+    pub memory_used:  u64,
+    pub memory_limit: u64,
+    pub read_bytes:   Option<u64>,
+    pub read_limit:   Option<u64>,
+    pub write_bytes:  Option<u64>,
+    pub write_limit:  Option<u64>,
+    pub hotspots:     Vec<ResourceHotspot>,
+}
+
+pub struct ResourceHotspot {
+    pub call_path:    String,
+    pub cpu_insns:    u64,
+    pub mem_bytes:    u64,
+    pub cpu_fraction: f64,  // fraction of total cpu_used
+}
+```
+
+## Errors
+
+| Variant | When |
+|---|---|
+| `GratError::ReplayError` | The trace is incomplete (`completed: false`) and cannot be reliably profiled |
+
+## Example response
+
+```json
+{
+  "cpu_used": 100000000,
+  "cpu_limit": 50000000,
+  "memory_used": 128000,
+  "memory_limit": 41943040,
+  "read_bytes": 4096,
+  "write_bytes": 512,
+  "hotspots": [
+    {
+      "call_path": "transfer > do_transfer > update_balance",
+      "cpu_insns": 65000000,
+      "mem_bytes": 80000,
+      "cpu_fraction": 0.65
+    }
+  ]
+}
+```
+
+## CLI equivalent
+
+```bash
+grat profile <TX_HASH>
+```

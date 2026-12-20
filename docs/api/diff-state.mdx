@@ -1,13 +1,84 @@
 ---
 title: "diff_state"
-description: "Compares pre and post execution ledger states."
+description: "Compare pre- and post-execution ledger states to identify created, updated, and deleted entries."
 ---
+
+## Signature
 
 ```rust
 pub fn diff_state(
     before: &LedgerState,
-    after: &LedgerState
+    after: &LedgerState,
 ) -> Result<StateDiff, GratError>
 ```
 
-Produces a structured comparison of ledger entries, highlighting created, updated, and deleted keys.
+## Description
+
+Produces a structured diff of ledger entries between two snapshots — typically the state immediately before and after executing a transaction. Each entry in the result describes one ledger key and its change type.
+
+`diff_state` is called automatically inside `replay_transaction` when `capture_state_diffs` is `true` in `ReplayOptions`. Call it directly when you want to compare two arbitrary ledger snapshots.
+
+## Parameters
+
+| Parameter | Type | Description |
+|---|---|---|
+| `before` | `&LedgerState` | Ledger state snapshot before execution |
+| `after` | `&LedgerState` | Ledger state snapshot after execution |
+
+## Return value
+
+```rust
+pub struct StateDiff {
+    pub entries: Vec<StateDiffEntry>,
+}
+
+pub struct StateDiffEntry {
+    /// XDR-encoded LedgerKey, base64.
+    pub key:         String,
+    /// Base64 XDR of the entry before execution. `None` for created entries.
+    pub before:      Option<String>,
+    /// Base64 XDR of the entry after execution. `None` for deleted entries.
+    pub after:       Option<String>,
+    /// One of: "created", "updated", "deleted".
+    pub change_type: String,
+}
+```
+
+## Errors
+
+| Variant | When |
+|---|---|
+| `GratError::XdrError` | A ledger key or entry value could not be decoded |
+
+## Example response
+
+```json
+{
+  "entries": [
+    {
+      "key": "AAAAAA...",
+      "before": null,
+      "after": "AAAAB...",
+      "change_type": "created"
+    },
+    {
+      "key": "AAAABB...",
+      "before": "AAAAC...",
+      "after": "AAAAD...",
+      "change_type": "updated"
+    },
+    {
+      "key": "AAAACE...",
+      "before": "AAAAE...",
+      "after": null,
+      "change_type": "deleted"
+    }
+  ]
+}
+```
+
+## CLI equivalent
+
+```bash
+grat diff <TX_HASH>
+```

@@ -1,14 +1,77 @@
 ---
 title: "resolve_contract_error"
-description: "Resolves custom error codes via WASM metadata."
+description: "Map a numeric Soroban contract error code to its human-readable enum name via WASM metadata."
 ---
+
+## Signature
 
 ```rust
 pub async fn resolve_contract_error(
     contract_id: &str,
     error_index: u32,
-    wasm_cache: &WasmCache
+    wasm_cache: &WasmCache,
 ) -> Result<ResolvedError, GratError>
 ```
 
-Parses the `contractspecv0` sections of the contract's WASM to resolve numeric error codes into human-readable enum names.
+## Description
+
+Fetches the contract's deployed WASM binary from the ledger, parses its `contractspecv0` metadata section, and maps `error_index` to the corresponding enum variant name and optional documentation string.
+
+This is the resolution step that turns a raw numeric code (e.g. `3`) into a meaningful name (e.g. `InsufficientBalance`). It is called automatically by `decode_error` when the top-level error category is `Contract`.
+
+## Parameters
+
+| Parameter | Type | Description |
+|---|---|---|
+| `contract_id` | `&str` | Strkey-encoded contract address (`C…`) |
+| `error_index` | `u32` | Numeric error code from the contract's error enum |
+| `wasm_cache` | `&WasmCache` | Cache layer — avoids re-fetching the WASM binary on repeated calls |
+
+## Return value
+
+```rust
+pub struct ResolvedError {
+    pub name:          String,
+    pub doc:           Option<String>,
+    pub error_index:   u32,
+    pub contract_id:   String,
+}
+```
+
+## Errors
+
+| Variant | When |
+|---|---|
+| `GratError::ContractNotFound` | No contract exists at `contract_id` on the network |
+| `GratError::XdrError` | WASM binary could not be decoded |
+| `GratError::SpecError` | `contractspecv0` section is absent or malformed |
+| `GratError::RpcError` | Network call to fetch the WASM failed |
+
+## Example request
+
+```rust
+let resolved = resolve_contract_error(
+    "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+    3,
+    &wasm_cache,
+).await?;
+```
+
+## Example response
+
+```json
+{
+  "name": "InsufficientBalance",
+  "doc": "Caller does not hold enough tokens to complete the transfer.",
+  "error_index": 3,
+  "contract_id": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"
+}
+```
+
+## CLI equivalent
+
+```bash
+grat decode <TX_HASH> --resolve
+```
+
+The `--resolve` flag triggers contract error resolution automatically and merges the result into the diagnostic report.

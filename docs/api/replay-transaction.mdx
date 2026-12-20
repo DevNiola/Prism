@@ -1,14 +1,115 @@
 ---
 title: "replay_transaction"
-description: "Starts a Tier 2/3 simulation."
+description: "Replay a Soroban transaction against reconstructed ledger state and return a full execution trace."
 ---
+
+## Signature
 
 ```rust
 pub async fn replay_transaction(
     tx_hash: &str,
     state: &ReconstructedState,
-    options: ReplayOptions
+    options: ReplayOptions,
 ) -> Result<TraceTimeline, GratError>
 ```
 
-Replays a transaction against a reconstructed state snapshot and returns a hierarchical execution trace.
+## Description
+
+Replays a Soroban transaction against a point-in-time snapshot of ledger state. It executes the transaction through the Soroban host in a sandboxed environment and returns a hierarchical call trace with per-call resource usage, state mutations, and diagnostic events.
+
+This is the entry point for Tier 2 and Tier 3 diagnostics. The returned `TraceTimeline` feeds into `profile_transaction`, `diff_state`, and the interactive debugger.
+
+## Parameters
+
+| Parameter | Type | Description |
+|---|---|---|
+| `tx_hash` | `&str` | Hex-encoded transaction hash to replay |
+| `state` | `&ReconstructedState` | Ledger state snapshot — built from archive data at the transaction's ledger sequence |
+| `options` | `ReplayOptions` | Replay configuration (see below) |
+
+### `ReplayOptions`
+
+```rust
+pub struct ReplayOptions {
+    /// Stop replay at this call depth and await a step command (debugger mode).
+    pub breakpoint_depth: Option<u32>,
+    /// Record per-instruction CPU usage (increases replay time).
+    pub profile_instructions: bool,
+    /// Capture full state diffs for every sub-call.
+    pub capture_state_diffs: bool,
+}
+```
+
+## Return value
+
+```rust
+pub struct TraceTimeline {
+    pub nodes:            Vec<TraceNode>,
+    pub resource_profile: ResourceProfile,
+    pub state_diff:       StateDiff,
+    pub completed:        bool,
+    pub error:            Option<String>,
+}
+```
+
+Each `TraceNode` represents one call frame in the execution tree.
+
+## Errors
+
+| Variant | When |
+|---|---|
+| `GratError::TransactionNotFound` | `tx_hash` is not known to the connected RPC node |
+| `GratError::RpcError` | Network call failed while fetching the transaction or ledger state |
+| `GratError::ReplayError` | The Soroban host sandbox returned an unexpected error |
+| `GratError::XdrError` | Envelope or result XDR could not be decoded |
+
+## Example request fixture
+
+```json
+{
+  "status": "FAILED",
+  "hash": "abc123def456789abc123def456789abc123def456789abc123def456789abcd",
+  "ledger": 50000,
+  "resultXdr": "AAAAAAAAAGT/////AAAAAQAAAAAAAAAB////+wAAAAA=",
+  "diagnosticEvents": [
+    {
+      "type": "budget",
+      "data": { "category": "cpu", "used": 100000000, "limit": 50000000 }
+    }
+  ]
+}
+```
+
+## Example response
+
+```json
+{
+  "nodes": [
+    {
+      "depth": 0,
+      "type": "InvokeContract",
+      "contract_id": "CDLZFC3...",
+      "function": "transfer",
+      "cpu_insns": 2500000,
+      "mem_bytes": 128000,
+      "children": []
+    }
+  ],
+  "resource_profile": {
+    "cpu_used": 100000000,
+    "cpu_limit": 50000000,
+    "memory_used": 128000,
+    "memory_limit": 41943040
+  },
+  "state_diff": [],
+  "completed": false,
+  "error": "Budget exceeded: CPU instructions"
+}
+```
+
+## CLI equivalent
+
+```bash
+grat replay <TX_HASH>
+grat trace  <TX_HASH>
+```

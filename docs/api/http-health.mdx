@@ -1,0 +1,32 @@
+---
+title: "GET /health"
+description: "Check whether the Grat server is running and healthy."
+---
+
+## Request
+
+```http
+GET /health
+```
+
+No parameters or body required.
+
+## Response `200 OK`
+
+```json
+{
+  "status": "ok",
+  "version": "0.1.0"
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `status` | `string` | Always `"ok"` when the server is healthy |
+| `version` | `string` | Server version string |
+
+## Example
+
+```bash
+curl https://your-server/health
+```

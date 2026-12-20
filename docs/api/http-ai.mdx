@@ -1,0 +1,154 @@
+---
+title: "AI Explain API"
+description: "Get an AI-generated natural-language explanation of a diagnostic report, with token-budget enforcement and caching."
+---
+
+## Overview
+
+The AI Explain API accepts a `DiagnosticReport` and returns a natural-language explanation. Requests are deduplicated within a 10-second window, and token usage is tracked against configurable hourly and daily budgets.
+
+---
+
+## POST /api/ai/explain
+
+Generate an AI explanation for a diagnostic report.
+
+### Request body
+
+```json
+{
+  "report":   { "error_category": "Budget", "severity": "Error", "..." : "..." },
+  "tx_hash":  "abc123def456...",
+  "network":  "testnet"
+}
+```
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `report` | `object` | ✅ | Full `DiagnosticReport` JSON object |
+| `tx_hash` | `string` | ✅ | Transaction hash the report belongs to — used for cache keying and deduplication |
+| `network` | `string` | ✅ | Stellar network name |
+
+### Response `200 OK`
+
+The response shape mirrors the AI provider response and includes the generated explanation text. Exact fields depend on the configured `AI_MODEL`.
+
+```json
+{
+  "explanation": "This transaction failed because the contract attempted to transfer more tokens than the caller's balance allows ...",
+  "model":       "gpt-4o-mini",
+  "usage": {
+    "prompt_tokens":     320,
+    "completion_tokens": 120,
+    "total_tokens":      440
+  }
+}
+```
+
+### Response `400 Bad Request`
+
+```json
+{ "error": "Missing required fields: report, tx_hash, network" }
+```
+
+### Response `429 Too Many Requests` — budget exceeded
+
+```json
+{
+  "error":             "AI token budget exceeded: hourly limit reached. Resets at 2024-05-01T13:00:00.000Z.",
+  "hourly_remaining":  0,
+  "daily_remaining":   850000,
+  "reset_at":          "2024-05-01T13:00:00.000Z"
+}
+```
+
+### Response `429 Too Many Requests` — concurrency limit
+
+```json
+{
+  "error":              "AI concurrency limit reached: 5/5 requests in-flight.",
+  "concurrent_active":  5,
+  "concurrent_limit":   5
+}
+```
+
+### Response `500 Internal Server Error`
+
+```json
+{ "error": "Internal server error" }
+```
+
+---
+
+## GET /api/ai/budget
+
+Return current token usage and remaining budget.
+
+### Response `200 OK`
+
+```json
+{
+  "hourly_used":      5000,
+  "hourly_limit":     100000,
+  "hourly_remaining": 95000,
+  "daily_used":       15000,
+  "daily_limit":      1000000,
+  "daily_remaining":  985000,
+  "concurrent_active": 1,
+  "concurrent_limit":  5,
+  "allowed":          true,
+  "reset_at":         "2024-05-01T13:00:00.000Z"
+}
+```
+
+---
+
+## DELETE /api/ai/cache/:txHash
+
+Invalidate all cached AI responses for a specific transaction hash.
+
+### Path parameters
+
+| Parameter | Description |
+|---|---|
+| `txHash` | Transaction hash whose cached responses should be removed |
+
+### Response `200 OK`
+
+```json
+{
+  "invalidated": 2,
+  "tx_hash":     "abc123def456..."
+}
+```
+
+---
+
+## DELETE /api/ai/cache
+
+Clear the entire AI response cache.
+
+### Response `200 OK`
+
+```json
+{ "invalidated": 47 }
+```
+
+---
+
+## Configuration
+
+All budget and cache knobs are set via environment variables:
+
+| Variable | Default | Description |
+|---|---|---|
+| `AI_API_KEY` | — | API key for the AI provider |
+| `AI_API_BASE_URL` | `https://api.openai.com/v1` | Provider base URL |
+| `AI_MODEL` | `gpt-4o-mini` | Model identifier |
+| `AI_MAX_TOKENS_PER_REQUEST` | `2048` | Maximum completion tokens per request |
+| `AI_TEMPERATURE` | `0.2` | Sampling temperature |
+| `AI_TIMEOUT_MS` | `30000` | Request timeout in milliseconds |
+| `AI_HOURLY_TOKEN_LIMIT` | `100000` | Hourly token budget |
+| `AI_DAILY_TOKEN_LIMIT` | `1000000` | Daily token budget |
+| `AI_MAX_CONCURRENT` | `5` | Maximum in-flight requests |
+| `DEDUP_WINDOW_MS` | `10000` | Deduplication window in milliseconds |
