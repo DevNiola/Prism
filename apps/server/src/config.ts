@@ -9,6 +9,8 @@ type ServerConfig = {
   sorobanRpcUrl: string;
   gratBinaryPath: string;
   logLevel: string;
+  /** How long (seconds) a session key survives in Redis without activity. */
+  sessionTtl: number;
   ai: {
     apiKey: string;
     apiBaseUrl: string;
@@ -24,6 +26,8 @@ type ServerConfig = {
     cpuWarningThresholdPercent: number;
     memoryWarningThresholdPercent: number;
     alertWebhookUrl: string;
+    perKeyHourlyTokenLimit: number;
+    perKeyDailyTokenLimit: number;
   };
   cache: {
     decodeTtl: number;
@@ -111,19 +115,39 @@ function urlValue(name: string, fallback: string, protocols: string[]): string {
   return validateUrl(name, stringValue(name, fallback), protocols);
 }
 
+/**
+ * Build the Redis connection URL.
+ *
+ * REDIS_URL is the base URL (no credentials).  If REDIS_PASSWORD is also
+ * set, its value is embedded into the URL as the password component so that
+ * all Redis clients (ioredis, BullMQ) authenticate automatically.
+ */
+function buildRedisUrl(): string {
+  const baseUrl = isProduction
+    ? validateUrl("REDIS_URL", requiredString("REDIS_URL"), ["redis:", "rediss:"])
+    : urlValue("REDIS_URL", "redis://localhost:6379", ["redis:", "rediss:"]);
+
+  const password = environment.REDIS_PASSWORD?.trim();
+  if (!password) {
+    return baseUrl;
+  }
+
+  const parsed = new URL(baseUrl);
+  parsed.password = encodeURIComponent(password);
+  return parsed.toString();
+}
+
 const isProduction = environment.NODE_ENV === "production";
 
 export const config: ServerConfig = {
   port: numberValue("PORT", 3001, { integer: true, min: 1, max: 65535 }),
-  redisUrl: isProduction
-    ? validateUrl("REDIS_URL", requiredString("REDIS_URL"), ["redis:", "rediss:"])
-    : urlValue("REDIS_URL", "redis://localhost:6379", ["redis:", "rediss:"]),
+  redisUrl: buildRedisUrl(),
   sorobanRpcUrl: urlValue(
     "SOROBAN_RPC_URL",
     "https://soroban-testnet.stellar.org",
     ["http:", "https:"],
   ),
-  gratBinaryPath: stringValue("GRAT_BINARY", "grat"),
+  gratBinaryPath: stringValue("GRAT_BINARY", "prism"),
   jwtSecret: stringValue("JWT_SECRET", "prism-default-jwt-secret-session-auth"),
   disableSessionAuth: environment.DISABLE_SESSION_AUTH === "true",
   gracefulShutdownTimeoutMs: numberValue("SHUTDOWN_TIMEOUT_MS", 30_000, { integer: true, min: 1000 }),
@@ -170,9 +194,18 @@ export const config: ServerConfig = {
           ["http:", "https:"],
         )
       : "",
+    perKeyHourlyTokenLimit: numberValue("AI_PER_KEY_HOURLY_TOKEN_LIMIT", 20_000, {
+      integer: true,
+      min: 1,
+    }),
+    perKeyDailyTokenLimit: numberValue("AI_PER_KEY_DAILY_TOKEN_LIMIT", 200_000, {
+      integer: true,
+      min: 1,
+    }),
   },
 
   logLevel: stringValue("LOG_LEVEL", "info"),
+  sessionTtl: numberValue("SESSION_TTL", 3600, { integer: true, min: 60 }),
   cache: {
     decodeTtl: numberValue("CACHE_DECODE_TTL", 300, { integer: true, min: 1 }),
     profileTtl: numberValue("CACHE_PROFILE_TTL", 3_600, { integer: true, min: 1 }),
@@ -182,6 +215,19 @@ export const config: ServerConfig = {
     replayLimit: numberValue("RATE_LIMIT_REPLAY", 5, { integer: true, min: 1 }),
     defaultLimit: numberValue("RATE_LIMIT_DEFAULT", 30, { integer: true, min: 1 }),
     windowSec: numberValue("RATE_LIMIT_WINDOW_SEC", 60, { integer: true, min: 1 }),
+  },
+
+  // Replay worker
+  replay: {
+    /**
+     * Hard timeout for a single replay run (ms).  Aligned with AI_TIMEOUT_MS
+     * so the replay and its subsequent AI explanation share the same deadline.
+     * Override independently with REPLAY_TIMEOUT_MS.
+     */
+    timeoutMs:
+      Number(process.env.REPLAY_TIMEOUT_MS) ||
+      Number(process.env.AI_TIMEOUT_MS) ||
+      30_000,
   },
 };
 
