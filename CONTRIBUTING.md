@@ -80,3 +80,30 @@ The hooks automatically verify:
 ## License
 
 Contributions are licensed under the project's MIT License.
+
+## Code Ownership
+
+This repository uses [CODEOWNERS](.github/CODEOWNERS) to route review requests automatically.
+
+### Ownership map
+
+| Path | Description |
+| ---- | ----------- |
+| `crates/core/**` | Core Rust decode and taxonomy logic |
+| `crates/wasm/**` | WASM bridge crate |
+| `crates/cli/**` | CLI binary |
+| `taxonomy/**` | Error taxonomy spec and TOML definitions |
+| `apps/server/src/routes/**` | Server HTTP routes |
+| `apps/server/src/ws/**` | WebSocket handlers |
+| `apps/server/src/middleware/**` | Auth and request middleware |
+| `apps/web/**` | Web frontend |
+| `.github/workflows/**` | CI/CD pipelines |
+| `deploy/**` | Kubernetes and Terraform infrastructure |
+| `docs/**`, `*.md` | Documentation |
+
+### Conventions
+
+- Every PR that touches a path listed in CODEOWNERS will automatically request a review from the mapped owner(s).
+- Sensitive paths (taxonomy spec, release workflows, deploy infrastructure, auth routes) require at least one owner approval before merge.
+- If you are adding a new top-level directory or crate, add a matching rule to `.github/CODEOWNERS` in the same PR.
+- Ownership questions or escalations: open an issue or ping the default owner (`@RuggedDogo`).
