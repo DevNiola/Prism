@@ -87,3 +87,19 @@ input,
   transition-duration: 150ms;
   transition-timing-function: ease;
 }
+
+@media print {
+  .error-card-actions,
+  .error-card-technical-toggle {
+    display: none !important;
+  }
+
+  .error-card-technical-content[hidden] {
+    display: block !important;
+  }
+
+  .error-card-technical-content pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+}
