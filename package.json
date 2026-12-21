@@ -13,7 +13,8 @@
     "build:wasm": "powershell -File scripts/build-wasm.ps1",
     "lint": "pnpm -r lint",
     "typecheck": "pnpm -r typecheck",
-    "clean": "pnpm -r clean"
+    "clean": "pnpm -r clean",
+    "test": "pnpm -r test"
   },
   "engines": {
     "node": ">=20",
