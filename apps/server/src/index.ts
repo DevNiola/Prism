@@ -1,12 +1,123 @@
 import Fastify from "fastify";
+import { randomUUID } from "node:crypto";
 import { replayRoutes } from "./routes/replay";
 import { healthRoutes } from "./routes/health";
 import { sessionRoutes } from "./routes/session";
 import { aiRoutes } from "./routes/ai";
-import { config } from "./config";
+import { cacheRoutes } from "./routes/cache";
+import { openapiRoute } from "./routes/openapi";
+import { config, assertValidConfig } from "./config";
 import { SessionStore } from "./session-store";
+import { shutdownWorker } from "./workers/replay.worker";
+import { registerErrorHandler } from "./middleware/error-handler";
 
-const server = Fastify({ logger: true });
+// Validate configuration on startup
+assertValidConfig(config);
+
+const server = Fastify({
+  genReqId(req) {
+    const headerId = req.headers["x-request-id"];
+    if (typeof headerId === "string" && headerId.trim()) {
+      return headerId.trim();
+    }
+    return randomUUID();
+  },
+  requestIdHeader: "x-request-id",
+  requestIdLogLabel: "request_id",
+  logger: {
+    level: config.logLevel || "info",
+    serializers: {
+      req(req) {
+        return {
+          request_id: req.id,
+          method: req.method,
+          url: req.url,
+        };
+      },
+      res(res) {
+        return {
+          statusCode: res.statusCode,
+        };
+      },
+    },
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Distributed Tracing: Return X-Request-ID header on all responses
+// ---------------------------------------------------------------------------
+server.addHook("onSend", async (request, reply) => {
+  reply.header("X-Request-ID", request.id);
+});
+
+// ---------------------------------------------------------------------------
+// Request Logging Middleware: log incoming requests with request_id
+// ---------------------------------------------------------------------------
+server.addHook("onRequest", async (request) => {
+  request.log.info({
+    request_id: request.id,
+    method: request.method,
+    url: request.url,
+  }, "Incoming request");
+});
+
+// ---------------------------------------------------------------------------
+// Global Error Handler: normalized envelope, no stack leaks in production
+// ---------------------------------------------------------------------------
+server.setErrorHandler((error, request, reply) => {
+  const isProduction = process.env.NODE_ENV === "production";
+
+  // Determine status code
+  const statusCode =
+    typeof (error as any).statusCode === "number"
+      ? (error as any).statusCode
+      : error.validation
+      ? 400
+      : 500;
+
+  // Map status code to a short error label
+  const errorLabels: Record<number, string> = {
+    400: "Bad Request",
+    401: "Unauthorized",
+    403: "Forbidden",
+    404: "Not Found",
+    429: "Too Many Requests",
+    500: "Internal Server Error",
+    502: "Bad Gateway",
+    503: "Service Unavailable",
+  };
+  const errorLabel = errorLabels[statusCode] ?? "Internal Server Error";
+
+  // Safe message: never leak internal details in production for 5xx
+  const message =
+    statusCode >= 500 && isProduction
+      ? "An unexpected error occurred. Please try again later."
+      : error.message || errorLabel;
+
+  // Log with appropriate level and request_id
+  const logMeta: Record<string, unknown> = {
+    request_id: request.id,
+    statusCode,
+    method: request.method,
+    url: request.url,
+  };
+  if (!isProduction) {
+    logMeta.stack = error.stack;
+  }
+
+  if (statusCode >= 500) {
+    request.log.error({ ...logMeta, err: error }, "Unhandled error");
+  } else if (statusCode >= 400) {
+    request.log.warn(logMeta, "Client error");
+  }
+
+  reply.status(statusCode).send({
+    statusCode,
+    error: errorLabel,
+    message,
+    request_id: request.id,
+  });
+});
 
 // ---------------------------------------------------------------------------
 // Bootstrap the session store and attach it as a decorator so every route
@@ -29,12 +140,25 @@ server.addHook("onClose", async () => {
 });
 
 // ---------------------------------------------------------------------------
-// Routes
+// CORS Middleware
 // ---------------------------------------------------------------------------
+registerErrorHandler(server);
+
+server.get("/api/budget-thresholds", async (_request, reply) => {
+  return reply
+    .header("Access-Control-Allow-Origin", "*")
+    .send({
+      cpu: config.budget.cpuWarningThresholdPercent,
+      memory: config.budget.memoryWarningThresholdPercent,
+    });
+});
+
 server.register(healthRoutes);
 server.register(replayRoutes, { prefix: "/api" });
 server.register(sessionRoutes, { prefix: "/api" });
 server.register(aiRoutes, { prefix: "/api" });
+server.register(cacheRoutes, { prefix: "/api" });
+server.register(openapiRoute);
 
 // ---------------------------------------------------------------------------
 // Start
@@ -45,3 +169,39 @@ server.listen({ port: config.port, host: "0.0.0.0" }, (err) => {
     process.exit(1);
   }
 });
+
+// ---------------------------------------------------------------------------
+// Graceful Shutdown on SIGINT / SIGTERM
+// ---------------------------------------------------------------------------
+let isShuttingDown = false;
+
+async function handleGracefulShutdown(signal: string) {
+  if (isShuttingDown) return;
+  isShuttingDown = true;
+  server.log.info(`Received ${signal}, initiating graceful shutdown...`);
+
+  const timeoutMs = config.gracefulShutdownTimeoutMs || 30_000;
+  const forceTimer = setTimeout(() => {
+    server.log.error(`Graceful shutdown timed out after ${timeoutMs}ms, force exiting`);
+    process.exit(1);
+  }, timeoutMs);
+
+  try {
+    // 1. Drain and close replay worker queue
+    await shutdownWorker(timeoutMs);
+
+    // 2. Stop accepting new HTTP requests and close Fastify
+    await server.close();
+
+    clearTimeout(forceTimer);
+    server.log.info("Server shut down cleanly");
+    process.exit(0);
+  } catch (err) {
+    server.log.error(err, "Error during graceful shutdown");
+    clearTimeout(forceTimer);
+    process.exit(1);
+  }
+}
+
+process.on("SIGTERM", () => handleGracefulShutdown("SIGTERM"));
+process.on("SIGINT", () => handleGracefulShutdown("SIGINT"));
