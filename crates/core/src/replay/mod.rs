@@ -1,3 +1,15 @@
+//! # Replay Module
+//!
+//! Provides deterministic sandbox re-execution of historical Soroban transactions,
+//! reconstructing ledger state, computing state diffs, and profiling resource consumption.
+//!
+//! ## Submodules
+//! - [`sandbox`]: Embedded host environment for re-executing transactions.
+//! - [`state`]: Fetches and reconstructs ledger state from RPC/archives.
+//! - [`differ`]: Computes pre- and post-state differences.
+//! - [`profiler`]: Profiles CPU instructions and memory consumption per host function.
+//! - [`trace`]: Assembles hierarchical execution trees.
+
 pub mod differ;
 pub mod profiler;
 pub mod sandbox;
@@ -10,6 +22,20 @@ use crate::error::GratResult;
 use crate::types::config::NetworkConfig;
 use crate::types::trace::{DiagnosticEvent, ExecutionTrace, TraceId};
 
+/// Replays a transaction by hash against the specified network, generating an execution trace and resource profile.
+///
+/// ## Example
+/// ```rust,no_run
+/// use grat_core::replay::replay_transaction;
+/// use grat_core::types::config::NetworkConfig;
+///
+/// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+/// let config = NetworkConfig::default();
+/// let trace = replay_transaction("abcd1234", &config).await?;
+/// println!("Replayed transaction in ledger {}", trace.ledger_sequence);
+/// # Ok(())
+/// # }
+/// ```
 pub async fn replay_transaction(
     tx_hash: &str,
     network: &NetworkConfig,
@@ -25,7 +51,22 @@ pub async fn replay_transaction(
 
     let profile = profiler::generate_profile(&raw_trace, &state_diff)?;
 
-    let diagnostic_events = walk_diagnostic_events(&raw_trace.diagnostic_events)
+    let diagnostic_events = collect_diagnostic_events(&raw_trace);
+
+    Ok(ExecutionTrace {
+        tx_hash: tx_hash.to_string(),
+        ledger_sequence: ledger_state.ledger_sequence,
+        network: network.network.to_string(),
+        invocations: trace_tree,
+        state_diff,
+        resource_profile: profile,
+        diagnostic_events,
+    })
+}
+
+/// Converts recorded sandbox events into the public trace representation.
+pub fn collect_diagnostic_events(trace: &sandbox::SandboxResult) -> Vec<DiagnosticEvent> {
+    walk_diagnostic_events(&trace.diagnostic_events)
         .into_iter()
         .enumerate()
         .map(|(timeline_position, event)| DiagnosticEvent {
@@ -37,15 +78,5 @@ pub async fn replay_transaction(
             )]),
             timeline_position,
         })
-        .collect();
-
-    Ok(ExecutionTrace {
-        tx_hash: tx_hash.to_string(),
-        ledger_sequence: ledger_state.ledger_sequence,
-        network: network.network.to_string(),
-        invocations: trace_tree,
-        state_diff,
-        resource_profile: profile,
-        diagnostic_events,
-    })
+        .collect()
 }

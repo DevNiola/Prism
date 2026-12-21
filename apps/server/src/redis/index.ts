@@ -1,6 +1,7 @@
 export {
   getRedis,
   closeRedis,
+  getCircuitBreakerState,
   cacheSet,
   cacheGet,
   cacheDel,
@@ -9,5 +10,6 @@ export {
   decrBy,
   getNumber,
   setExpiry,
+  getExpiry,
   scanKeys,
 } from "./client";

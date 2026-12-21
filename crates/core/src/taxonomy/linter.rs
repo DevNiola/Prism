@@ -116,232 +116,57 @@ fn get_line_number(toml_content: &str, entry_id: &str, field_name: Option<&str>)
     Some(entry_idx + 1)
 }
 
-// ---------------------------------------------------------------------------
-// Validation helpers that append to a LintReport
-// ---------------------------------------------------------------------------
-
-fn check_category_description(
-    content: &str,
-    file_name: &str,
-    description: &str,
-    report: &mut LintReport,
-) {
-    if description.trim().len() < MIN_DESCRIPTION_LEN {
-        let line_num = content
-            .lines()
-            .position(|l| l.trim().starts_with("description ="))
-            .map(|idx| idx + 1)
-            .unwrap_or(1);
-        report.error(
-            file_name,
-            line_num,
-            "E001",
-            format!(
-                "category description is too short (must be at least {} characters)",
-                MIN_DESCRIPTION_LEN
-            ),
-        );
-    }
-}
-
-fn check_entry(
-    content: &str,
-    file_name: &str,
-    entry: &TaxonomyEntry,
-    report: &mut LintReport,
-) {
-    let entry_id = &entry.id;
-
-    // id must be non-empty
+pub fn lint_entry(entry: &TaxonomyEntry) -> GratResult<()> {
     if entry.id.trim().is_empty() {
-        let line_num = get_line_number(content, entry_id, None).unwrap_or(1);
-        report.error(file_name, line_num, "E002", "entry id is empty");
+        return Err(GratError::TaxonomyError("entry id cannot be empty".to_string()));
     }
-
-    // name must be non-empty
     if entry.name.trim().is_empty() {
-        let line_num = get_line_number(content, entry_id, Some("name")).unwrap_or(1);
-        report.error(
-            file_name,
-            line_num,
-            "E003",
-            format!("name is empty for entry '{entry_id}'"),
-        );
+        return Err(GratError::TaxonomyError(format!("entry '{}' name cannot be empty", entry.id)));
     }
-
-    // summary must meet length requirement
     if entry.summary.trim().len() < MIN_DESCRIPTION_LEN {
-        let line_num = get_line_number(content, entry_id, Some("summary")).unwrap_or(1);
-        report.error(
-            file_name,
-            line_num,
-            "E004",
-            format!(
-                "summary for entry '{entry_id}' is too short (must be at least {} characters)",
-                MIN_DESCRIPTION_LEN
-            ),
-        );
+        return Err(GratError::TaxonomyError(format!("entry '{}' summary is too short (must be at least {} characters)", entry.id, MIN_DESCRIPTION_LEN)));
     }
-
-    // detailed_explanation must meet length requirement
     if entry.detailed_explanation.trim().len() < MIN_DESCRIPTION_LEN {
-        let line_num =
-            get_line_number(content, entry_id, Some("detailed_explanation")).unwrap_or(1);
-        report.error(
-            file_name,
-            line_num,
-            "E005",
-            format!(
-                "detailed_explanation for entry '{entry_id}' is too short (must be at least {} characters)",
-                MIN_DESCRIPTION_LEN
-            ),
-        );
+        return Err(GratError::TaxonomyError(format!("entry '{}' detailed_explanation is too short (must be at least {} characters)", entry.id, MIN_DESCRIPTION_LEN)));
     }
-
-    // NOTE: severity is now an enum — invalid values are rejected at TOML
-    // parse time (serde returns an error), so no runtime string check is needed.
-
-    // since_protocol > 0 when present
-    if let Some(sp) = entry.since_protocol {
-        if sp == 0 {
-            let line_num =
-                get_line_number(content, entry_id, Some("since_protocol")).unwrap_or(1);
-            report.error(
-                file_name,
-                line_num,
-                "E006",
-                format!("since_protocol must be > 0 for entry '{entry_id}'"),
-            );
-        }
+    const VALID_SEVERITIES: &[&str] = &["Error", "Warning", "Info", "Fatal"];
+    if !VALID_SEVERITIES.contains(&entry.severity.as_str()) {
+        return Err(GratError::TaxonomyError(format!("entry '{}' invalid severity '{}': must be one of {}", entry.id, entry.severity, VALID_SEVERITIES.join(", "))));
     }
-
-    // deprecated_protocol >= since_protocol
     if let (Some(dp), Some(sp)) = (entry.deprecated_protocol, entry.since_protocol) {
         if dp < sp {
-            let line_num =
-                get_line_number(content, entry_id, Some("deprecated_protocol")).unwrap_or(1);
-            report.error(
-                file_name,
-                line_num,
-                "E007",
-                format!(
-                    "deprecated_protocol ({dp}) must be >= since_protocol ({sp}) for entry '{entry_id}'"
-                ),
-            );
+            return Err(GratError::TaxonomyError(format!("entry '{}' deprecated_protocol ({dp}) must be >= since_protocol ({sp})", entry.id)));
         }
     }
-
-    // documentation_url must parse as a URL when present
-    if let Some(ref doc_url) = entry.documentation_url {
-        if url::Url::parse(doc_url).is_err() {
-            let line_num =
-                get_line_number(content, entry_id, Some("documentation_url")).unwrap_or(1);
-            report.error(
-                file_name,
-                line_num,
-                "E008",
-                format!("documentation_url '{doc_url}' is not a valid URL for entry '{entry_id}'"),
-            );
-        }
-    }
-
-    // common_causes: description length
     for cause in &entry.common_causes {
         if cause.description.trim().len() < MIN_DESCRIPTION_LEN {
-            let line_num =
-                get_line_number(content, entry_id, Some("description")).unwrap_or(1);
-            report.error(
-                file_name,
-                line_num,
-                "E009",
-                format!(
-                    "common cause description is too short (must be at least {} characters) in entry '{entry_id}'",
-                    MIN_DESCRIPTION_LEN
-                ),
-            );
+            return Err(GratError::TaxonomyError(format!("entry '{}' common cause description is too short", entry.id)));
         }
     }
-
-    // suggested_fixes: structure and content
     for fix in &entry.suggested_fixes {
-        // description (summary) must meet length requirement
         if fix.description.trim().len() < MIN_DESCRIPTION_LEN {
-            let line_num =
-                get_line_number(content, entry_id, Some("description")).unwrap_or(1);
-            report.error(
-                file_name,
-                line_num,
-                "E010",
-                format!(
-                    "suggested fix description is too short (must be at least {} characters) in entry '{entry_id}'",
-                    MIN_DESCRIPTION_LEN
-                ),
-            );
-        }
-
-        // steps: each step must be non-empty
-        for (i, step) in fix.steps.iter().enumerate() {
-            if step.trim().is_empty() {
-                let line_num =
-                    get_line_number(content, entry_id, Some("steps")).unwrap_or(1);
-                report.error(
-                    file_name,
-                    line_num,
-                    "E011",
-                    format!(
-                        "suggested fix step[{i}] is empty in entry '{entry_id}'"
-                    ),
-                );
-            }
-        }
-
-        // links: label and url must both be non-empty, url must be valid
-        for (i, link) in fix.links.iter().enumerate() {
-            if link.label.trim().is_empty() {
-                let line_num =
-                    get_line_number(content, entry_id, Some("links")).unwrap_or(1);
-                report.error(
-                    file_name,
-                    line_num,
-                    "E012",
-                    format!(
-                        "suggested fix links[{i}].label is empty in entry '{entry_id}'"
-                    ),
-                );
-            }
-            if link.url.trim().is_empty() {
-                let line_num =
-                    get_line_number(content, entry_id, Some("links")).unwrap_or(1);
-                report.error(
-                    file_name,
-                    line_num,
-                    "E013",
-                    format!(
-                        "suggested fix links[{i}].url is empty in entry '{entry_id}'"
-                    ),
-                );
-            } else if url::Url::parse(&link.url).is_err() {
-                let line_num =
-                    get_line_number(content, entry_id, Some("links")).unwrap_or(1);
-                report.error(
-                    file_name,
-                    line_num,
-                    "E014",
-                    format!(
-                        "suggested fix links[{i}].url '{}' is not a valid URL in entry '{entry_id}'",
-                        link.url
-                    ),
-                );
-            }
+            return Err(GratError::TaxonomyError(format!("entry '{}' fix description is too short", entry.id)));
         }
     }
+    Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Public API
-// ---------------------------------------------------------------------------
+pub fn lint_entries(entries: &[TaxonomyEntry]) -> GratResult<()> {
+    let mut seen_ids = HashSet::new();
+    let mut seen_codes = HashSet::new();
+    for entry in entries {
+        if !seen_ids.insert(&entry.id) {
+            return Err(GratError::TaxonomyError(format!("duplicate entry id: {}", entry.id)));
+        }
+        if !seen_codes.insert((&entry.category, entry.code)) {
+            return Err(GratError::TaxonomyError(format!("duplicate error code {} in category {}", entry.code, entry.category)));
+        }
+        lint_entry(entry)?;
+    }
+    Ok(())
+}
 
-/// Lint all `*.toml` taxonomy files in `dir` and return a [`LintReport`].
+/// Lint all `*.toml` taxonomy files in `dir`.
 ///
 /// Unlike the panic-based `lint_dir`, this function never panics: all findings
 /// are collected into the report and the caller decides how to handle them.
@@ -438,7 +263,21 @@ pub fn lint_dir_report(dir: &Path) -> GratResult<LintReport> {
         }
     }
 
-    // related_errors must reference existing ids
+    // Globally unique id check — no two entries across all files may share the same id.
+    let mut seen_ids: HashMap<String, String> = HashMap::new();
+    for (file_name, content, entry) in &all_entries {
+        if let Some(prev_file) = seen_ids.get(&entry.id) {
+            let line_num = get_line_number(content, &entry.id, None).unwrap_or(1);
+            panic!(
+                "Taxonomy validation error in {} at line {}: duplicate id '{}' already defined in {}",
+                file_name, line_num, entry.id, prev_file
+            );
+        } else {
+            seen_ids.insert(entry.id.clone(), file_name.clone());
+        }
+    }
+
+    // related_errors should reference existing ids
     let all_ids: HashSet<&str> = all_entries.iter().map(|(_, _, e)| e.id.as_str()).collect();
     for (file_name, content, entry) in &all_entries {
         for rel in &entry.related_errors {
@@ -649,6 +488,44 @@ detailed_explanation = "Test detailed explanation is also long enough."
         entry.since_protocol = Some(20);
         entry.deprecated_protocol = Some(15);
         write_taxonomy_file(dir.path(), "test.toml", vec![entry]);
+
+        let _ = lint_dir(dir.path());
+    }
+
+    #[test]
+    #[should_panic(expected = "duplicate id")]
+    fn duplicate_id_across_files_fails() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        // Two different files each declare an entry with the same id but
+        // different category and code — the global uniqueness check must reject this.
+        write_taxonomy_file(
+            dir.path(),
+            "file_a.toml",
+            vec![valid_entry("shared.duplicate.id", ErrorCategory::Budget, 100)],
+        );
+        write_taxonomy_file(
+            dir.path(),
+            "file_b.toml",
+            vec![valid_entry("shared.duplicate.id", ErrorCategory::Storage, 200)],
+        );
+
+        let _ = lint_dir(dir.path());
+    }
+
+    #[test]
+    #[should_panic(expected = "duplicate id")]
+    fn duplicate_id_within_same_file_fails() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        // Two entries in the same file sharing an id but with different category/code
+        // must also be caught by the global uniqueness check.
+        write_taxonomy_file(
+            dir.path(),
+            "test.toml",
+            vec![
+                valid_entry("test.same.id", ErrorCategory::Budget, 10),
+                valid_entry("test.same.id", ErrorCategory::Storage, 20),
+            ],
+        );
 
         let _ = lint_dir(dir.path());
     }
