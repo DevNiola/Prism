@@ -41,9 +41,9 @@ pub mod xdr;
 
 #[cfg(feature = "decode")]
 pub use decode::{
-    scval_to_json, scval_to_json_with_contract_spec, scval_to_json_with_spec,
+    scval_to_json, scval_to_json_iterative, scval_to_json_with_contract_spec, scval_to_json_with_spec,
     walk_diagnostic_events, AddressCredential, AddressWithNonce, AddressCredentialV2,
-    ArgumentDecoder, AuthChain,
+    ArgumentDecoder, AuthChain, DecodeError, MAX_SCVAL_DEPTH,
     AuthCredential, AuthFunctionKind, AuthInvocation, DecodedArgument, DecodedFunctionCall,
     DiagnosticEventKind, DiagnosticEventWalker, EnumDecoder, FunctionCallDecoder, MultiOpDecoder,
     ReturnValueDecoder, StructDecodeReport, StructDecoder, StructuredDiagnosticEvent,

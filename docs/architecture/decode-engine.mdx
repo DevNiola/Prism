@@ -15,3 +15,43 @@ The Decode Engine is the core of Tier 1 diagnostics.
 ## Performance
 
 Designed to complete in < 2 seconds for a standard mainnet transaction.
+
+## Recursion ceiling
+
+Decode walks two trees at once: the `ScVal` value tree (vecs, maps, contract
+instances) and the contract-spec type tree (`Option<T>`, `Vec<T>`, `Map<K, V>`,
+structs, unions). Both are recursive, and both can be driven arbitrarily deep
+by input Grat does not control — a hostile or corrupt transaction payload, or
+a contract spec that declares deeply nested or self-referential types.
+
+Every recursive decoder therefore consults one shared ceiling,
+`MAX_SCVAL_DEPTH = 100`, defined in `crates/core/src/decode/depth.rs`.
+
+Why 100: it is a safety margin, not a protocol limit. Legitimate contract state
+nests a handful of levels, and no Soroban SDK emits values anywhere near a
+hundred levels deep, while an attacker can encode thousands of levels in a few
+kilobytes by nesting single-element vecs. One hundred keeps every well-formed
+contract value decodable with two orders of magnitude of headroom and bounds
+native stack usage far below the default thread stack.
+
+Crossing the ceiling is a classified failure, never a crash and never a silent
+degradation:
+
+- `RecursiveTypeDecoder::try_decode` returns `DecodeError::DepthLimitExceeded
+  { depth, limit }`, which also converts into the crate-wide
+  `GratError::DecodeDepthLimitExceeded`.
+- Infallible renderers embed a self-describing marker in place of the runaway
+  subtree. It keeps the historical `"__truncated__": true` key (so the
+  JSON→`ScVal` round-trip still refuses to convert it) and adds a
+  `decode_error` block naming the kind, the depth reached, and the ceiling.
+
+For pathological payloads the generic value walk also has an iterative mode,
+`scval_to_json_iterative`, which traverses containers through an explicit
+work stack and a delivery queue instead of the call stack. Nesting depth is
+then bounded by memory, not by the thread stack, and the recursive and
+iterative renderers are verified to agree on identical output — including the
+level at which they emit the classified depth marker.
+
+`DiagnosticEventWalker` never recurses at all: each diagnostic event is mapped
+in a single pass, and its payloads are handed untouched to the ceiling-guarded
+renderers described above.

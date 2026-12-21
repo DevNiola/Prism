@@ -90,6 +90,11 @@ impl StructuredDiagnosticEvent {
 /// - Output length **always equals** input length (zero-data-loss).
 /// - No `panic!` — all error paths produce an [`DiagnosticEventKind::Unknown`]
 ///   record with a [`StructuredDiagnosticEvent::parse_error`] message.
+/// - The walk itself never recurses: each event is mapped by a single
+///   `process_one` pass, so nesting inside an event's topics or data payload
+///   (however hostile) costs iteration, not native stack. Payload values are
+///   handed to the ceiling-guarded renderers in [`crate::decode::depth`] by
+///   consumers that decode them.
 pub struct DiagnosticEventWalker;
 
 impl DiagnosticEventWalker {
@@ -604,6 +609,35 @@ mod tests {
         assert!(kinds.contains(&&DiagnosticEventKind::Contract));
         assert!(kinds.contains(&&DiagnosticEventKind::System));
         assert!(kinds.contains(&&DiagnosticEventKind::Debug));
+    }
+
+    #[test]
+    fn deeply_nested_payload_walks_without_recursion_and_is_preserved() {
+        // A payload nested past the decode ceiling is hostile-looking input.
+        // The walk maps it in a single iterative pass and preserves it
+        // verbatim; the depth ceiling is applied by the renderers that decode
+        // it, not by the walker that carries it.
+        use crate::decode::depth::MAX_SCVAL_DEPTH;
+
+        let mut data = ScVal::U32(1);
+        for _ in 0..(MAX_SCVAL_DEPTH + 50) {
+            data = ScVal::Vec(Some(
+                vec![data].try_into().expect("nested payload vec"),
+            ));
+        }
+
+        let event = make_event(
+            ContractEventType::Contract,
+            Some(contract_hash(40)),
+            vec![sym("deep_payload")],
+            data.clone(),
+            true,
+        );
+        let result = DiagnosticEventWalker::new().walk(std::iter::once(&event));
+
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].data, data, "payload must survive the walk intact");
+        assert!(result[0].parse_error.is_none());
     }
 
     #[test]

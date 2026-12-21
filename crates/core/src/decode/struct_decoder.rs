@@ -21,6 +21,7 @@
 //!   or dropping unknown keys hides both. [`StructDecoder::decode_checked`]
 //!   reports them via [`StructDecodeReport`] instead.
 
+use crate::decode::depth::{depth_exceeded_marker, MAX_SCVAL_DEPTH};
 use crate::decode::return_decoder::ReturnValueDecoder;
 use crate::spec::decoder::{ContractSpec, ContractStructDef};
 use serde_json::{Map, Value};
@@ -172,13 +173,39 @@ impl StructDecoder {
         struct_def: &ContractStructDef,
         spec: &ContractSpec,
     ) -> (Value, StructDecodeReport) {
+        self.decode_checked_at(val, struct_def, spec, 0)
+    }
+
+    /// Depth-aware counterpart of [`StructDecoder::decode_checked`].
+    ///
+    /// The spec-aware renderers call this with the depth they already carry,
+    /// so a struct nested inside hostile payload nesting cannot restart the
+    /// recursion ceiling.
+    #[must_use]
+    pub fn decode_checked_at(
+        &self,
+        val: &ScVal,
+        struct_def: &ContractStructDef,
+        spec: &ContractSpec,
+        depth: usize,
+    ) -> (Value, StructDecodeReport) {
+        if depth > MAX_SCVAL_DEPTH {
+            return (
+                depth_exceeded_marker(depth),
+                StructDecodeReport {
+                    struct_name: struct_def.name.clone(),
+                    ..StructDecodeReport::default()
+                },
+            );
+        }
+
         match val {
             ScVal::Map(Some(entries)) => (
-                Self::decode_map(entries, struct_def, spec),
+                Self::decode_map(entries, struct_def, spec, depth),
                 self.check(struct_def, entries),
             ),
             ScVal::Vec(Some(values)) => (
-                Self::decode_vec(values, struct_def, spec),
+                Self::decode_vec(values, struct_def, spec, depth),
                 StructDecodeReport {
                     struct_name: struct_def.name.clone(),
                     missing_fields: struct_def
@@ -191,7 +218,7 @@ impl StructDecoder {
                 },
             ),
             _ => (
-                ReturnValueDecoder::decode_dynamic(val),
+                ReturnValueDecoder::decode_dynamic_at(val, depth),
                 StructDecodeReport {
                     struct_name: struct_def.name.clone(),
                     ..StructDecodeReport::default()
@@ -214,14 +241,40 @@ impl StructDecoder {
         struct_def: &ContractStructDef,
         spec: &ContractSpec,
     ) -> Value {
+        self.decode_at(val, struct_def, spec, 0)
+    }
+
+    /// Depth-aware counterpart of [`StructDecoder::decode`].
+    ///
+    /// Field values are decoded at `depth + 1` under the shared ceiling in
+    /// [`crate::decode::depth`], so struct chains resolved from a spec
+    /// (including cycles between struct types) terminate with the classified
+    /// marker instead of exhausting the stack.
+    #[must_use]
+    pub fn decode_at(
+        &self,
+        val: &ScVal,
+        struct_def: &ContractStructDef,
+        spec: &ContractSpec,
+        depth: usize,
+    ) -> Value {
+        if depth > MAX_SCVAL_DEPTH {
+            return depth_exceeded_marker(depth);
+        }
+
         match val {
-            ScVal::Map(Some(entries)) => Self::decode_map(entries, struct_def, spec),
-            ScVal::Vec(Some(values)) => Self::decode_vec(values, struct_def, spec),
-            _ => ReturnValueDecoder::decode_dynamic(val),
+            ScVal::Map(Some(entries)) => Self::decode_map(entries, struct_def, spec, depth),
+            ScVal::Vec(Some(values)) => Self::decode_vec(values, struct_def, spec, depth),
+            _ => ReturnValueDecoder::decode_dynamic_at(val, depth),
         }
     }
 
-    fn decode_map(entries: &ScMap, struct_def: &ContractStructDef, spec: &ContractSpec) -> Value {
+    fn decode_map(
+        entries: &ScMap,
+        struct_def: &ContractStructDef,
+        spec: &ContractSpec,
+        depth: usize,
+    ) -> Value {
         let mut object = Map::with_capacity(entries.len());
 
         for field in &struct_def.fields {
@@ -233,6 +286,7 @@ impl StructDecoder {
                         &entry.val,
                         field.type_def.as_ref(),
                         Some(spec),
+                        depth + 1,
                     )
                 });
             object.insert(field.name.clone(), value);
@@ -251,7 +305,7 @@ impl StructDecoder {
             }
             object.insert(
                 key,
-                ReturnValueDecoder::decode_value(&entry.val, None, Some(spec)),
+                ReturnValueDecoder::decode_value(&entry.val, None, Some(spec), depth + 1),
             );
         }
 
@@ -262,12 +316,13 @@ impl StructDecoder {
         values: &stellar_xdr::curr::ScVec,
         struct_def: &ContractStructDef,
         spec: &ContractSpec,
+        depth: usize,
     ) -> Value {
         let mut object = Map::with_capacity(struct_def.fields.len());
 
         for (index, field) in struct_def.fields.iter().enumerate() {
             let value = values.get(index).map_or(Value::Null, |item| {
-                ReturnValueDecoder::decode_value(item, field.type_def.as_ref(), Some(spec))
+                ReturnValueDecoder::decode_value(item, field.type_def.as_ref(), Some(spec), depth + 1)
             });
             object.insert(field.name.clone(), value);
         }

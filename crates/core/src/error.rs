@@ -53,6 +53,9 @@ pub enum GratError {
     #[error("Spec error: {0}")]
     SpecError(String),
 
+    #[error("decode aborted: nesting depth {depth} exceeded the ceiling of {limit}")]
+    DecodeDepthLimitExceeded { depth: usize, limit: usize },
+
     #[error("Cache error: {0}")]
     CacheError(String),
 

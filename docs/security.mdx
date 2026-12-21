@@ -25,6 +25,18 @@ Transaction replaying occurs in a local, isolated sandbox.
 
 All external inputs, including XDR payloads and WASM contract metadata, are strictly validated at the boundary before processing to prevent exploitation of the parsing engines.
 
+## Hostile Input Depth
+
+Decode-side recursion is driven by untrusted nesting: an `ScVal` payload or a
+contract spec type tree can nest arbitrarily deep. Every recursive decoder
+respects a single shared ceiling, `MAX_SCVAL_DEPTH = 100`, defined in
+`crates/core/src/decode/depth.rs`; payloads nested past it are reported as the
+classified `DecodeError::DepthLimitExceeded` (or an embedded, self-describing
+marker in the JSON renderers) instead of exhausting the process stack. The
+generic value walk additionally offers an iterative traversal mode,
+`scval_to_json_iterative`, which spends heap rather than native stack on
+pathological nesting. See [Decode Engine](/architecture/decode-engine).
+
 ## Reporting Vulnerabilities
 
 If you identify a security vulnerability in Grat, please report it privately by emailing the project maintainers. Do not open public issues for security-related concerns.
