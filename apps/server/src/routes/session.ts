@@ -1,7 +1,13 @@
 import type { FastifyInstance } from "fastify";
-import type { SessionStore, TraceSnapshot } from "../session-store";
+import type {
+  BudgetNotification,
+  BudgetThresholds,
+  SessionStore,
+  TraceSnapshot,
+} from "../session-store";
 import { checkReplayBudget } from "../budget";
 import { defaultRateLimiter } from "../middleware/rate-limiter";
+import { broadcastTraceMessage } from "../ws/trace-stream";
 
 // ---------------------------------------------------------------------------
 // Request / response schemas
@@ -15,9 +21,24 @@ const createSessionSchema = {
       txHash: { type: "string", minLength: 1 },
       network: { type: "string", minLength: 1 },
       wsUrl: { type: "string", minLength: 1 },
+      budgetThresholds: { type: "object" },
     },
   },
 } as const;
+
+function validateThresholds(value: unknown): BudgetThresholds | null | undefined {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== "object") return null;
+  const thresholds = value as Record<string, unknown>;
+  const approachingLimit = thresholds.approachingLimit;
+  if (typeof approachingLimit !== "number" || !Number.isFinite(approachingLimit) || approachingLimit <= 0 || approachingLimit > 1) return null;
+  const resourceLimits = thresholds.resourceLimits;
+  if (!resourceLimits || typeof resourceLimits !== "object") return null;
+  for (const [name, limit] of Object.entries(resourceLimits as Record<string, unknown>)) {
+    if (!["cpu", "memory", "readBytes", "writeBytes"].includes(name) || typeof limit !== "number" || !Number.isFinite(limit) || limit < 0) return null;
+  }
+  return thresholds as unknown as BudgetThresholds;
+}
 
 const sessionIdParamSchema = {
   params: {
@@ -89,11 +110,13 @@ export async function sessionRoutes(app: FastifyInstance) {
   // secret token that it must include on subsequent authenticated calls.
   // ------------------------------------------------------------------
   app.post<{
-    Body: { txHash: string; network: string; wsUrl: string };
+    Body: { txHash: string; network: string; wsUrl: string; budgetThresholds?: BudgetThresholds };
   }>("/session", { schema: createSessionSchema, preHandler: [defaultRateLimiter] }, async (request, reply) => {
-    const { txHash, network, wsUrl } = request.body;
+    const { txHash, network, wsUrl, budgetThresholds } = request.body;
+    const thresholds = validateThresholds(budgetThresholds);
+    if (thresholds === null) return reply.status(400).send({ error: "Invalid budgetThresholds" });
 
-    const meta = await store.create({ txHash, network, wsUrl });
+    const meta = await store.create({ txHash, network, wsUrl, budgetThresholds: thresholds });
     const jwtToken = signSessionToken({
       sessionId: meta.sessionId,
       txHash,
@@ -190,9 +213,47 @@ export async function sessionRoutes(app: FastifyInstance) {
           snapshot.resource_profile,
           previousUsage,
         );
+        const profile = snapshot.resource_profile as Record<string, number | undefined>;
+        const checks = [
+          ["cpu", profile.cpu_used, profile.cpu_limit],
+          ["memory", profile.memory_used, profile.memory_limit],
+          ["read_bytes", profile.read_bytes, profile.read_limit],
+          ["write_bytes", profile.write_bytes, profile.write_limit],
+        ] as const;
+        for (const [resourceClass, used, limit] of checks) {
+          if (typeof used !== "number" || typeof limit !== "number" || limit <= 0) continue;
+          if (used < limit * (sessionMeta?.budgetThresholds.approachingLimit ?? 0.8)) continue;
+          const notification: BudgetNotification = {
+            type: "budget_alert",
+            alert: used >= limit ? "exceeded" : "approaching_limit",
+            resource_class: resourceClass,
+            severity: used >= limit ? "critical" : "warning",
+            used,
+            limit,
+            session_id: sessionId,
+            tx_hash: sessionMeta?.txHash,
+            created_at: new Date().toISOString(),
+          };
+          await store.addNotification(sessionId, notification);
+          broadcastTraceMessage(notification);
+        }
       }
 
       return reply.send({ status: "ok" });
+    },
+  );
+
+  app.get<{ Params: { sessionId: string } }>(
+    "/session/:sessionId/notifications",
+    { schema: sessionIdParamSchema, preHandler: [sessionAuthMiddleware as any] },
+    async (request, reply) => {
+      const meta = await store.get(request.params.sessionId);
+      if (!meta) {
+        return reply.status(404).send({ status: "not_found" });
+      }
+      return reply.send({
+        notifications: await store.getNotifications(request.params.sessionId),
+      });
     },
   );
 

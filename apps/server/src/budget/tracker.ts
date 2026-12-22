@@ -10,6 +10,7 @@ import {
 } from "./errors";
 import type { BudgetStatus } from "../ai/types";
 import { aiTokensUsedTotal, aiRequestsTotal } from "../metrics";
+import { broadcastTraceMessage } from "../ws/trace-stream";
 
 // ---------------------------------------------------------------------------
 // Redis key constants
@@ -134,7 +135,16 @@ export async function getBudgetStatus(): Promise<BudgetStatus> {
  * Record `tokensUsed` against the hourly and daily counters.
  * Automatically sets expiry on first write so counters reset naturally.
  */
-export async function recordUsage(tokensUsed: number): Promise<void> {
+export interface UsageContext {
+  sessionId?: string;
+  txHash?: string;
+  thresholds?: { approachingLimit?: number };
+}
+
+export async function recordUsage(
+  tokensUsed: number,
+  context: UsageContext = {},
+): Promise<void> {
   const [hourlyNew, dailyNew] = await Promise.all([
     incrBy(HOURLY_KEY, tokensUsed),
     incrBy(DAILY_KEY, tokensUsed),
@@ -150,6 +160,33 @@ export async function recordUsage(tokensUsed: number): Promise<void> {
 
   aiTokensUsedTotal.inc(tokensUsed);
   aiRequestsTotal.inc({ result: "success" });
+
+  const approachingLimit = context.thresholds?.approachingLimit ?? 0.8;
+  const breaches = [
+    { resourceClass: "hourly_tokens", used: hourlyNew, limit: config.budget.hourlyTokenLimit },
+    { resourceClass: "daily_tokens", used: dailyNew, limit: config.budget.dailyTokenLimit },
+  ];
+  for (const breach of breaches) {
+    if (breach.limit <= 0 || breach.used / breach.limit < approachingLimit) continue;
+    const ratio = breach.used / breach.limit;
+    const alert = {
+      type: "budget_alert",
+      alert: ratio >= 1 ? "exceeded" : "approaching_limit",
+      resource_class: breach.resourceClass,
+      severity: ratio >= 1 ? "critical" : "warning",
+      used: breach.used,
+      limit: breach.limit,
+      session_id: context.sessionId,
+      tx_hash: context.txHash,
+      created_at: new Date().toISOString(),
+    };
+    broadcastTraceMessage(alert);
+    if (context.sessionId) {
+      const { getRedis } = await import("../redis");
+      await getRedis().rpush(`grat:session:${context.sessionId}:notifications`, JSON.stringify(alert));
+      await getRedis().expire(`grat:session:${context.sessionId}:notifications`, 3600);
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------

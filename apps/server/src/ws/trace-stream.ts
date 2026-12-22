@@ -8,7 +8,8 @@ export interface TraceStreamMessage {
     | "resource_update"
     | "state_diff_entry"
     | "trace_completed"
-    | "trace_error";
+    | "trace_error"
+    | "budget_alert";
   trace_id?: string;
   [key: string]: any;
 }
@@ -21,6 +22,18 @@ interface AuthenticatedWebSocket extends WebSocket {
 
 let wss: WebSocketServer | null = null;
 const activeConnections = new Set<WebSocket>();
+
+export function broadcastTraceMessage(message: TraceStreamMessage): number {
+  const payload = JSON.stringify(message);
+  let sent = 0;
+  for (const client of activeConnections) {
+    if (client.readyState === WebSocket.OPEN) {
+      client.send(payload);
+      sent++;
+    }
+  }
+  return sent;
+}
 
 export function createTraceStream(port: number) {
   wss = new WebSocketServer({ port });
