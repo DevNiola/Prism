@@ -22,9 +22,8 @@ import {
 } from "./prompts";
 import {
   AIResponseValidationError,
-  sanitizeExplanationForClient,
   sanitizeMarkdownText,
-  validateAIExplanationPayload,
+  parseAIExplanationForClient,
 } from "./schema";
 import type { AIExplanation } from "./types";
 // ---------------------------------------------------------------------------
@@ -96,19 +95,7 @@ async function callLLM(reportJson: string): Promise<ChatCompletion> {
       throw new Error("AI provider returned an empty response.");
     }
 
-    // The model contract is JSON only; anything else is a schema violation.
-    let decoded: unknown;
-    try {
-      decoded = JSON.parse(raw);
-    } catch {
-      throw new AIResponseValidationError(["payload: response was not valid JSON"]);
-    }
-
-    // Validate against the strict output schema, then sanitize every text
-    // field before it can reach a client or the cache.
-    const validated = sanitizeExplanationForClient(
-      validateAIExplanationPayload(decoded),
-    );
+    const validated = parseAIExplanationForClient(raw);
 
     return {
       summary: validated.summary,
@@ -128,9 +115,9 @@ async function callLLM(reportJson: string): Promise<ChatCompletion> {
 /**
  * Streaming variant of the AI explain pipeline.
  *
- * Calls the LLM with `stream: true` and yields plain-text content chunks as
- * they arrive from the upstream SSE feed. No caching or deduplication is
- * applied to streaming responses.
+ * Calls the LLM with `stream: true`, then yields the complete validated JSON
+ * payload only after the upstream stream has finished. No caching or
+ * deduplication is applied to streaming responses.
  *
  * Token budget is enforced before the request starts and usage is recorded
  * (via `estimateTokens`) when the stream ends.
@@ -185,6 +172,7 @@ export async function* explainErrorStream(
         max_tokens: maxTokensPerRequest,
         temperature,
         stream: true,
+        response_format: { type: "json_object" },
         messages: [
           { role: "system", content: SYSTEM_PROMPT },
           { role: "user", content: buildUserPrompt(reportJson) },
@@ -206,41 +194,62 @@ export async function* explainErrorStream(
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
+    let streamDone = false;
 
-    while (true) {
+    const consumeLine = (line: string): void => {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith("data:")) return;
+
+      const dataStr = trimmed.slice(5).trim();
+      if (dataStr === "[DONE]") {
+        streamDone = true;
+        return;
+      }
+
+      let parsed: { choices?: { delta?: { content?: string } }[] };
+      try {
+        parsed = JSON.parse(dataStr) as {
+          choices?: { delta?: { content?: string } }[];
+        };
+      } catch {
+        throw new AIResponseValidationError([
+          "payload: streamed response contained malformed JSON events",
+        ]);
+      }
+
+      const content = parsed.choices?.[0]?.delta?.content;
+      if (!content) return;
+
+      accumulatedContent += content;
+      if (accumulatedContent.length > MAX_STREAMED_CHARACTERS) {
+        throw new AIResponseValidationError([
+          `payload: streamed response exceeded the ${MAX_STREAMED_CHARACTERS}-character limit`,
+        ]);
+      }
+    };
+
+    while (!streamDone) {
       const { done, value } = await reader.read();
-      if (done) break;
+      if (done) {
+        if (buffer.trim()) consumeLine(buffer);
+        break;
+      }
 
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split("\n");
-      // Keep the last (potentially incomplete) line in the buffer
       buffer = lines.pop() ?? "";
 
       for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed.startsWith("data:")) continue;
-
-        const dataStr = trimmed.slice(5).trim();
-        if (dataStr === "[DONE]") return;
-
-        try {
-          const parsed = JSON.parse(dataStr) as {
-            choices?: { delta?: { content?: string } }[];
-          };
-          const content = parsed.choices?.[0]?.delta?.content;
-          if (content) {
-            accumulatedContent += content;
-            if (accumulatedContent.length <= MAX_STREAMED_CHARACTERS) {
-              // Escape/sanitize every chunk before it is written to the client
-              // so model-controlled text cannot inject markup mid-stream.
-              yield sanitizeMarkdownText(content);
-            }
-          }
-        } catch {
-          // Malformed SSE data line — skip silently
-        }
+        consumeLine(line);
+        if (streamDone) break;
       }
     }
+
+    if (accumulatedContent.length === 0) {
+      throw new AIResponseValidationError(["payload: streamed response was empty"]);
+    }
+
+    yield JSON.stringify(parseAIExplanationForClient(accumulatedContent));
   } finally {
     clearTimeout(timer);
     const tokensUsed = estimateTokens(accumulatedContent);

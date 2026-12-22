@@ -69,9 +69,14 @@ export function sanitizeUntrustedValue(value: unknown, maxLength = 2_000): strin
  * Recursively sanitize every string in a report-shaped object before it is
  * serialized into the prompt payload.  Non-serializable values are dropped.
  */
-export function sanitizeUntrustedReport(report: unknown): unknown {
+function sanitizeReportValue(report: unknown, depth: number): unknown {
+  if (depth >= 32 && report && typeof report === "object") {
+    return "[nested report truncated]";
+  }
   if (Array.isArray(report)) {
-    return report.slice(0, 200).map(sanitizeUntrustedReport);
+    return report.slice(0, 200).map((value) =>
+      sanitizeReportValue(value, depth + 1),
+    );
   }
   if (report && typeof report === "object") {
     const entries = Object.entries(report as Record<string, unknown>).slice(0, 200);
@@ -86,13 +91,17 @@ export function sanitizeUntrustedReport(report: unknown): unknown {
       ) {
         result[sanitizeUserInput(key)] = value;
       } else if (Array.isArray(value) || (value && typeof value === "object")) {
-        result[sanitizeUserInput(key)] = sanitizeUntrustedReport(value);
+        result[sanitizeUserInput(key)] = sanitizeReportValue(value, depth + 1);
       }
       // Functions / undefined / symbols are contract-invisible: drop them.
     }
     return result;
   }
   return report;
+}
+
+export function sanitizeUntrustedReport(report: unknown): unknown {
+  return sanitizeReportValue(report, 0);
 }
 
 /**

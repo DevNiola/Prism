@@ -11,6 +11,7 @@ import {
 } from "../ai/prompts";
 import {
   AIResponseValidationError,
+  parseAIExplanationForClient,
   sanitizeMarkdownText,
   validateAIExplanationPayload,
 } from "../ai/schema";
@@ -97,12 +98,41 @@ describe("prompt construction — injection resistance", () => {
     expect(causes[0].description).toBe("Missing soroban auth entry | injected | row");
     expect(JSON.stringify(sanitized)).not.toContain(REPORT_DELIMITER_CLOSE);
   });
+
+  it("bounds recursion for deeply nested report values", () => {
+    let report: unknown = "leaf";
+    for (let depth = 0; depth < 40; depth += 1) {
+      report = { nested: report };
+    }
+
+    let sanitized = sanitizeUntrustedReport(report) as Record<string, unknown>;
+    for (let depth = 0; depth < 31; depth += 1) {
+      sanitized = sanitized.nested as Record<string, unknown>;
+    }
+    expect(sanitized.nested).toBe("[nested report truncated]");
+  });
 });
 
 // ---------------------------------------------------------------------------
 // Output schema validation
 // ---------------------------------------------------------------------------
 describe("model output — schema validation", () => {
+  it("parses, validates, and sanitizes streamed JSON before delivery", () => {
+    const payload = parseAIExplanationForClient(
+      JSON.stringify({
+        summary: "See [site](https://evil.example)",
+        detailed_explanation: "Plain explanation",
+        suggested_fixes: ["<script>alert(1)</script>Fix auth"],
+      }),
+    );
+
+    expect(payload.summary).toBe("See site");
+    expect(payload.suggested_fixes[0]).not.toContain("<script>");
+    expect(() => parseAIExplanationForClient('{"summary":"invalid"}')).toThrow(
+      AIResponseValidationError,
+    );
+  });
+
   it("accepts a conforming payload", () => {
     const validated = validateAIExplanationPayload({
       summary: "The transfer failed with InvalidAction.",

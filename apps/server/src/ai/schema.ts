@@ -97,3 +97,16 @@ export function sanitizeExplanationForClient(
       .slice(0, 20),
   };
 }
+
+/** Parse, validate, and sanitize a complete model response before delivery. */
+export function parseAIExplanationForClient(
+  raw: string,
+): AIExplanationPayload {
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(raw);
+  } catch {
+    throw new AIResponseValidationError(["payload: response was not valid JSON"]);
+  }
+  return sanitizeExplanationForClient(validateAIExplanationPayload(decoded));
+}

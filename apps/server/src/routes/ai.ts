@@ -1,5 +1,10 @@
 import type { FastifyInstance } from "fastify";
-import { explainError, explainErrorStream } from "../ai";import { getBudgetStatus, assertBudgetAvailableForKey, recordUsageForKey } from "../budget";
+import { explainError, explainErrorStream } from "../ai";
+import {
+  getBudgetStatus,
+  assertBudgetAvailableForKey,
+  recordUsageForKey,
+} from "../budget";
 import { BudgetExceededError, ConcurrencyLimitError } from "../budget";
 import { invalidateByTxHash, clearAll } from "../cache";
 import {
@@ -169,16 +174,37 @@ export async function aiRoutes(app: FastifyInstance) {
 
       // Treat the query-string report as untrusted data: parse, sanitize every
       // string, and re-serialize before it reaches the prompt builder.
-      let sanitizedInput = sanitizeUserInput(report);
+      let parsedReport: unknown;
       try {
-        sanitizedInput = JSON.stringify(
-          sanitizeUntrustedReport(JSON.parse(report)),
-        );
+        parsedReport = JSON.parse(report);
       } catch {
-        // Fall back to raw sanitization when the payload is not valid JSON.
+        return reply.status(400).send({
+          error: "The report query parameter must contain valid JSON.",
+        });
       }
+      if (
+        !parsedReport ||
+        typeof parsedReport !== "object" ||
+        Array.isArray(parsedReport)
+      ) {
+        return reply.status(400).send({
+          error: "The report query parameter must contain a JSON object.",
+        });
+      }
+
+      const serializedReport = JSON.stringify(
+        sanitizeUntrustedReport(parsedReport),
+      );
+      if (typeof serializedReport !== "string") {
+        return reply.status(400).send({
+          error: "The report query parameter could not be sanitized.",
+        });
+      }
+      const sanitizedInput = serializedReport;
       if (sanitizedInput.length > MAX_AI_INPUT_LENGTH) {
-        sanitizedInput = sanitizedInput.slice(0, MAX_AI_INPUT_LENGTH);
+        return reply.status(413).send({
+          error: `The report exceeds the ${MAX_AI_INPUT_LENGTH}-character limit.`,
+        });
       }
 
       // Wire up a cancellation signal tied to client disconnect
