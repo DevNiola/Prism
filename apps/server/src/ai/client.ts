@@ -20,8 +20,13 @@ import {
   estimateTokens,
   sanitizeUserInput,
 } from "./prompts";
+import {
+  AIResponseValidationError,
+  sanitizeExplanationForClient,
+  sanitizeMarkdownText,
+  validateAIExplanationPayload,
+} from "./schema";
 import type { AIExplanation } from "./types";
-
 // ---------------------------------------------------------------------------
 // Provider-agnostic AI API call
 // ---------------------------------------------------------------------------
@@ -91,17 +96,24 @@ async function callLLM(reportJson: string): Promise<ChatCompletion> {
       throw new Error("AI provider returned an empty response.");
     }
 
-    const parsed = JSON.parse(raw) as {
-      summary?: string;
-      detailed_explanation?: string;
-      suggested_fixes?: string[];
-    };
+    // The model contract is JSON only; anything else is a schema violation.
+    let decoded: unknown;
+    try {
+      decoded = JSON.parse(raw);
+    } catch {
+      throw new AIResponseValidationError(["payload: response was not valid JSON"]);
+    }
+
+    // Validate against the strict output schema, then sanitize every text
+    // field before it can reach a client or the cache.
+    const validated = sanitizeExplanationForClient(
+      validateAIExplanationPayload(decoded),
+    );
 
     return {
-      summary: parsed.summary ?? "Unable to summarize.",
-      detailed_explanation:
-        parsed.detailed_explanation ?? "No detailed explanation provided.",
-      suggested_fixes: parsed.suggested_fixes ?? [],
+      summary: validated.summary,
+      detailed_explanation: validated.detailed_explanation,
+      suggested_fixes: validated.suggested_fixes,
       tokens_used: data.usage?.total_tokens ?? estimateTokens(raw),
     };
   } finally {
@@ -128,6 +140,9 @@ async function callLLM(reportJson: string): Promise<ChatCompletion> {
  * @param network     Network identifier.
  * @param signal      Optional AbortSignal so the caller can cancel mid-stream.
  */
+/** Hard bound on streamed content so a hostile upstream cannot stream forever. */
+const MAX_STREAMED_CHARACTERS = 16_000;
+
 export async function* explainErrorStream(
   reportJson: string,
   txHash: string,
@@ -215,7 +230,11 @@ export async function* explainErrorStream(
           const content = parsed.choices?.[0]?.delta?.content;
           if (content) {
             accumulatedContent += content;
-            yield content;
+            if (accumulatedContent.length <= MAX_STREAMED_CHARACTERS) {
+              // Escape/sanitize every chunk before it is written to the client
+              // so model-controlled text cannot inject markup mid-stream.
+              yield sanitizeMarkdownText(content);
+            }
           }
         } catch {
           // Malformed SSE data line — skip silently
@@ -259,7 +278,7 @@ export async function explainError(
   const cached = await getCache("explain", fp);
   if (cached) {
     const parsed = JSON.parse(cached) as AIExplanation;
-    return { ...parsed, cached: true };
+    return { ...parsed, cached: true, source: parsed.source ?? "ai" };
   }
 
   // 2. Dedup — is there already an in-flight request for this fingerprint?
@@ -270,7 +289,12 @@ export async function explainError(
     const coalesced = await waitForResult(fp);
     if (coalesced) {
       const parsed = JSON.parse(coalesced) as AIExplanation;
-      return { ...parsed, cached: true, request_id: dedup.requestId };
+      return {
+        ...parsed,
+        cached: true,
+        request_id: dedup.requestId,
+        source: parsed.source ?? "ai",
+      };
     }
     // Fallback: the original timed out — treat this as a fresh request
   }
@@ -292,6 +316,7 @@ export async function explainError(
       tokens_used: result.tokens_used,
       cached: false,
       request_id: dedup.requestId,
+      source: "ai",
     };
 
     // 6. Record token usage

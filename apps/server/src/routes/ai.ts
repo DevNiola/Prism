@@ -1,9 +1,14 @@
 import type { FastifyInstance } from "fastify";
-import { explainError, explainErrorStream } from "../ai";
-import { getBudgetStatus, assertBudgetAvailableForKey, recordUsageForKey } from "../budget";
+import { explainError, explainErrorStream } from "../ai";import { getBudgetStatus, assertBudgetAvailableForKey, recordUsageForKey } from "../budget";
 import { BudgetExceededError, ConcurrencyLimitError } from "../budget";
 import { invalidateByTxHash, clearAll } from "../cache";
-import { MAX_AI_INPUT_LENGTH, sanitizeUserInput } from "../ai/prompts";
+import {
+  MAX_AI_INPUT_LENGTH,
+  sanitizeUserInput,
+  sanitizeUntrustedReport,
+} from "../ai/prompts";
+import { AIResponseValidationError } from "../ai/schema";
+import { buildFallbackExplanation } from "../ai/fallback";
 
 // ---------------------------------------------------------------------------
 // Request / response schemas (inline for now — could be moved to a schema file)
@@ -17,6 +22,18 @@ interface ExplainBody {
 
 interface CacheDeleteParams {
   txHash: string;
+}
+
+/**
+ * Re-derive the sanitized report JSON for the fallback path. Kept as a helper
+ * so both the success and degradation branches share one sanitization story.
+ */
+function sanitizedReportFallback(body: ExplainBody | undefined): string {
+  try {
+    return JSON.stringify(sanitizeUntrustedReport(body?.report ?? {}));
+  } catch {
+    return "{}";
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -45,19 +62,29 @@ export async function aiRoutes(app: FastifyInstance) {
       (request.headers["authorization"] as string | undefined);
 
     try {
-      const reportJson = JSON.stringify(report, (_key, value: unknown) =>
-        typeof value === "string" ? sanitizeUserInput(value) : value,
-      );
+      // Classify the report as untrusted, sanitize every string inside it, and
+      // only then serialize it for the prompt payload.
+      const sanitizedReport = sanitizeUntrustedReport(report);
+      const reportJson = JSON.stringify(sanitizedReport);
       const sanitizedInput = sanitizeUserInput(reportJson);
       request.log.info(
-        { tx_hash, network, sanitized_input: sanitizedInput },
+        {
+          tx_hash: sanitizeUserInput(tx_hash),
+          network: sanitizeUserInput(network),
+          sanitized_input_bytes: sanitizedInput.length,
+        },
         "AI explain request received",
       );
 
       if (sanitizedInput.length > MAX_AI_INPUT_LENGTH) {
-        return reply.status(413).send({
-          error: `AI input exceeds the ${MAX_AI_INPUT_LENGTH}-character limit.`,
-        });
+        request.log.warn(
+          { bytes: sanitizedInput.length, request_id: request.id },
+          "AI input exceeded the length bound; serving fallback explanation",
+        );
+        return buildFallbackExplanation(
+          sanitizedInput,
+          "ai_input_too_large",
+        );
       }
 
       // Enforce per-key budget if an API key is present
@@ -73,7 +100,13 @@ export async function aiRoutes(app: FastifyInstance) {
       }
 
       request.log.info(
-        { tx_hash, network, sanitized_input: sanitizedInput, response: explanation },
+        {
+          tx_hash: sanitizeUserInput(tx_hash),
+          network: sanitizeUserInput(network),
+          source: explanation.source ?? "ai",
+          cached: explanation.cached,
+          response: explanation,
+        },
         "AI explain response generated",
       );
       return explanation;
@@ -94,10 +127,22 @@ export async function aiRoutes(app: FastifyInstance) {
           concurrent_limit: err.limit,
         });
       }
-      request.log.error(err, "AI explain request failed");
-      return reply.status(500).send({
-        error: err instanceof Error ? err.message : "Internal server error",
-      });
+
+      // Provider outages, timeouts, and schema-invalid model responses all
+      // degrade to the deterministic non-AI explanation path instead of
+      // surfacing a 500 to the caller.
+      const reason =
+        err instanceof AIResponseValidationError
+          ? "ai_invalid_response"
+          : "ai_unavailable";
+      request.log.warn(
+        { err: String(err), reason, request_id: request.id },
+        "AI explain degraded to fallback explanation",
+      );
+      return buildFallbackExplanation(
+        sanitizedReportFallback(request.body),
+        reason,
+      );
     }
   });
 
@@ -122,11 +167,18 @@ export async function aiRoutes(app: FastifyInstance) {
         });
       }
 
-      const sanitizedInput = sanitizeUserInput(report);
+      // Treat the query-string report as untrusted data: parse, sanitize every
+      // string, and re-serialize before it reaches the prompt builder.
+      let sanitizedInput = sanitizeUserInput(report);
+      try {
+        sanitizedInput = JSON.stringify(
+          sanitizeUntrustedReport(JSON.parse(report)),
+        );
+      } catch {
+        // Fall back to raw sanitization when the payload is not valid JSON.
+      }
       if (sanitizedInput.length > MAX_AI_INPUT_LENGTH) {
-        return reply.status(413).send({
-          error: `AI input exceeds the ${MAX_AI_INPUT_LENGTH}-character limit.`,
-        });
+        sanitizedInput = sanitizedInput.slice(0, MAX_AI_INPUT_LENGTH);
       }
 
       // Wire up a cancellation signal tied to client disconnect
@@ -177,8 +229,15 @@ export async function aiRoutes(app: FastifyInstance) {
           reply.raw.write(`data: ${payload}\n\n`);
         } else {
           request.log.error(err, "AI explain/stream request failed");
-          const payload = JSON.stringify({ error: "Internal server error" });
-          reply.raw.write(`data: ${payload}\n\n`);
+          // Degrade to the non-AI explanation path so stream clients still
+          // receive a complete, sanitized payload instead of a dead stream.
+          const fallback = buildFallbackExplanation(
+            sanitizedInput,
+            err instanceof AIResponseValidationError
+              ? "ai_invalid_response"
+              : "ai_unavailable",
+          );
+          reply.raw.write(`data: ${JSON.stringify(fallback)}\n\n`);
         }
       } finally {
         reply.raw.end();

@@ -405,6 +405,16 @@ curl -X POST http://localhost:3001/api/ai/explain \
 
 ---
 
+#### Prompt-injection and output handling
+
+The explain pipeline treats every contract-controlled string in the report payload as untrusted data:
+
+- Inputs are sanitized (control characters, bidi/zero-width characters removed) and any sequence that impersonates the untrusted payload fence, chat role markers, or model control tokens is neutralized before prompt construction.
+- The sanitized report is embedded between explicit `<diagnostic_report_json>` delimiters in the user prompt; the system prompt instructs the model to treat that block strictly as evidence.
+- Model output must validate against a strict response schema (`summary`, `detailed_explanation`, bounded `suggested_fixes`); non-conforming responses are rejected rather than partially trusted.
+- Every text field returned to clients is escaped/sanitized: raw HTML, links, images, autolinks, and code fences are stripped by default.
+- Provider outages, timeouts, oversized inputs, and schema-invalid responses degrade to a deterministic non-AI explanation derived from the report itself. Degraded responses carry `"source": "fallback"` plus a `fallback_reason` (`ai_unavailable`, `ai_invalid_response`, or `ai_input_too_large`) instead of failing the request.
+
 ### `GET /api/ai/budget`
 
 Returns the current token usage and remaining budget for the active billing window.
