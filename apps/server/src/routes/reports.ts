@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { createHash } from "node:crypto";
 import { renderReportMarkdown, reportMarkdownChecksum } from "../reports/markdown";
 import type { DiagnosticReport } from "../reports/types";
-import { reportQueue } from "../workers/queue";
+import { replayQueue, reportQueue } from "../workers/queue";
 import { mapReportJobState } from "../reports/job-state";
 import { defaultRateLimiter } from "../middleware/rate-limiter";
 import { errorEnvelope } from "../middleware/error-handler";
