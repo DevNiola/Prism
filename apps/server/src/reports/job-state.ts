@@ -5,10 +5,12 @@
 export type ReportJobStatus = "queued" | "running" | "done" | "failed";
 
 /** Maps a BullMQ job state onto the public report-job lifecycle labels. */
-export function mapReportJobState(state: string): ReportJobStatus | string {
+export function mapReportJobState(state: string): ReportJobStatus {
   switch (state) {
     case "waiting":
     case "delayed":
+    case "paused":
+    case "waiting-children":
       return "queued";
     case "active":
       return "running";
@@ -17,6 +19,6 @@ export function mapReportJobState(state: string): ReportJobStatus | string {
     case "failed":
       return "failed";
     default:
-      return state;
+      throw new Error(`Unknown report job state: ${state}`);
   }
 }

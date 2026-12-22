@@ -54,6 +54,15 @@ const fixtureReport: DiagnosticReport = {
 };
 
 describe("renderReportMarkdown — determinism", () => {
+  it("matches the committed fixture snapshot checksum", () => {
+    const markdown = renderReportMarkdown(fixtureReport, {
+      txHash: "txhash-1",
+      network: "testnet",
+    });
+
+    expect(reportMarkdownChecksum(markdown)).toBe("3a2c5e737fa6b6a4");
+  });
+
   it("produces byte-identical output for identical reports", () => {
     const first = renderReportMarkdown(fixtureReport, {
       txHash: "txhash-1",
@@ -180,8 +189,11 @@ describe("mapReportJobState", () => {
   it("maps BullMQ states onto the public PDF job lifecycle", () => {
     expect(mapReportJobState("waiting")).toBe("queued");
     expect(mapReportJobState("delayed")).toBe("queued");
+    expect(mapReportJobState("paused")).toBe("queued");
+    expect(mapReportJobState("waiting-children")).toBe("queued");
     expect(mapReportJobState("active")).toBe("running");
     expect(mapReportJobState("completed")).toBe("done");
     expect(mapReportJobState("failed")).toBe("failed");
+    expect(() => mapReportJobState("unknown")).toThrow("Unknown report job state");
   });
 });

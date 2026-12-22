@@ -493,13 +493,15 @@ Server-side report rendering produces complete, attachment-friendly exports from
 
 ### `POST /api/reports/render`
 
-Renders a stored diagnostic report to deterministic Markdown.
+Renders a stored diagnostic report to a downloadable Markdown attachment.
+Pass exactly one of `report` or `job_id`; `job_id` must identify a completed
+replay job containing a stored `DiagnosticReport`.
 
 **Request Body:**
 
 ```json
 {
-  "report": { "error_category": "...", "error_code": 8, "summary": "..." },
+  "job_id": "replay-job-42",
   "tx_hash": "d5c3b2a1...a6f5e4d3c2",
   "network": "testnet"
 }
@@ -507,27 +509,26 @@ Renders a stored diagnostic report to deterministic Markdown.
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `report` | object | Yes | Stored `DiagnosticReport` (see `crates/core/src/types/report.rs`) |
+| `report` | object | One of `report` or `job_id` | A `DiagnosticReport` (see `crates/core/src/types/report.rs`) |
+| `job_id` | string | One of `report` or `job_id` | Completed replay job whose stored result contains the report |
 | `tx_hash` | string | No | Echoed into the rendered metadata table |
 | `network` | string | No | Echoed into the rendered metadata table |
 
-**Response `200 OK`:**
+**Response `200 OK`:** `Content-Type: text/markdown; charset=utf-8` and
+`Content-Disposition: attachment; filename="prism-diagnostic-report.md"`.
+The body is the Markdown document. Response headers include:
 
-```json
-{
-  "format": "markdown",
-  "template_version": "report-md-v1",
-  "checksum": "9f2c1ab34de56f70",
-  "report_sha256": "…",
-  "markdown": "# Prism diagnostic report\n…"
-}
-```
+- `X-Report-Template-Version`: renderer template version
+- `X-Report-Checksum`: stable checksum of the rendered Markdown
+- `X-Report-SHA256`: checksum of the input report
 
-`checksum` is a stable content hash of the rendered document. Clients can compare it across runs to detect rendering regressions; snapshot tests on the server assert the same property.
+Clients can compare `X-Report-Checksum` across runs to detect rendering
+regressions; a fixture snapshot in the server suite guards output stability.
 
 ### `POST /api/reports/pdf`
 
 Queues the asynchronous PDF stage (headless renderer) and returns a job id.
+The request accepts the same `report` or `job_id` source as the Markdown route.
 
 **Response `202 Accepted`:**
 
@@ -535,7 +536,8 @@ Queues the asynchronous PDF stage (headless renderer) and returns a job id.
 {
   "jobId": "42",
   "status": "queued",
-  "poll": "/api/reports/jobs/42"
+  "poll": "/api/reports/jobs/42",
+  "download": "/api/reports/jobs/42/pdf"
 }
 ```
 
@@ -553,15 +555,22 @@ Polls the PDF job lifecycle. `status` is one of `queued`, `running`, `done`, `fa
   "result": {
     "markdown": "# Prism diagnostic report\n…",
     "markdown_checksum": "9f2c1ab34de56f70",
-    "pdf_base64": "JVBERi0xLj…",
     "pdf_status": "rendered",
-    "renderer_url": "http://renderer:3000/forms/chromium/convert"
+    "pdf_url": "/api/reports/jobs/42/pdf"
   },
   "failed_reason": null
 }
 ```
 
-`pdf_status` is `rendered` when PDF bytes are attached, `renderer_unavailable` when no headless renderer is configured, and the job moves to `failed` when a configured renderer errors.
+`pdf_status` is `rendered` when PDF bytes are available,
+`renderer_unavailable` when no headless renderer is configured, and the job
+moves to `failed` when a configured renderer errors.
+
+### `GET /api/reports/jobs/:jobId/pdf`
+
+Downloads the completed PDF as an `application/pdf` attachment. Returns `409`
+while the job is queued/running or if it failed, and `503` if PDF rendering is
+not configured.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
@@ -759,3 +768,4 @@ The server is configured via environment variables:
 | `POST` | `/api/reports/render` | — | Render a report to deterministic Markdown |
 | `POST` | `/api/reports/pdf` | — | Queue asynchronous report PDF rendering |
 | `GET` | `/api/reports/jobs/:jobId` | — | Poll report render job lifecycle |
+| `GET` | `/api/reports/jobs/:jobId/pdf` | — | Download the completed PDF attachment |

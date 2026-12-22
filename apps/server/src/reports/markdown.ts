@@ -310,7 +310,7 @@ export function renderReportMarkdown(
 
 /**
  * Stable content checksum for rendered documents, useful for cache keys and
- * for asserting snapshot stability without committing fixtures.
+ * compact golden-snapshot assertions.
  */
 export function reportMarkdownChecksum(markdown: string): string {
   return createHash("sha256").update(markdown).digest("hex").slice(0, 16);

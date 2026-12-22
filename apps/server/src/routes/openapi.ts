@@ -372,9 +372,13 @@ const openapiDocument = {
             "application/json": {
               schema: {
                 type: "object",
-                required: ["report"],
+                oneOf: [
+                  { required: ["report"], not: { required: ["job_id"] } },
+                  { required: ["job_id"], not: { required: ["report"] } },
+                ],
                 properties: {
                   report: { type: "object" },
+                  job_id: { type: "string" },
                   tx_hash: { type: "string" },
                   network: { type: "string" },
                 },
@@ -384,21 +388,20 @@ const openapiDocument = {
         },
         responses: {
           "200": {
-            description: "Rendered markdown with a stable content checksum",
+            description: "Markdown document returned as an attachment",
             content: {
-              "application/json": {
-                schema: {
-                  type: "object",
-                  properties: {
-                    format: { type: "string", example: "markdown" },
-                    checksum: { type: "string" },
-                    markdown: { type: "string" },
-                  },
-                },
-              },
+              "text/markdown": { schema: { type: "string" } },
+            },
+            headers: {
+              "Content-Disposition": { schema: { type: "string" } },
+              "X-Report-Template-Version": { schema: { type: "string" } },
+              "X-Report-Checksum": { schema: { type: "string" } },
+              "X-Report-SHA256": { schema: { type: "string" } },
             },
           },
-          "400": { description: "Invalid report payload" },
+          "400": { description: "Invalid report source" },
+          "404": { description: "Replay job not found" },
+          "409": { description: "Replay job is not complete or has no report" },
           "413": { description: "Report payload too large" },
         },
       },
@@ -414,9 +417,13 @@ const openapiDocument = {
             "application/json": {
               schema: {
                 type: "object",
-                required: ["report"],
+                oneOf: [
+                  { required: ["report"], not: { required: ["job_id"] } },
+                  { required: ["job_id"], not: { required: ["report"] } },
+                ],
                 properties: {
                   report: { type: "object" },
+                  job_id: { type: "string" },
                   tx_hash: { type: "string" },
                   network: { type: "string" },
                 },
@@ -435,12 +442,15 @@ const openapiDocument = {
                     jobId: { type: "string" },
                     status: { type: "string", example: "queued" },
                     poll: { type: "string" },
+                    download: { type: "string" },
                   },
                 },
               },
             },
           },
-          "400": { description: "Invalid report payload" },
+          "400": { description: "Invalid report source" },
+          "404": { description: "Replay job not found" },
+          "409": { description: "Replay job is not complete or has no report" },
           "413": { description: "Report payload too large" },
         },
       },
@@ -478,6 +488,34 @@ const openapiDocument = {
             },
           },
           "404": { description: "Report job not found" },
+        },
+      },
+    },
+    "/api/reports/jobs/{jobId}/pdf": {
+      get: {
+        operationId: "downloadReportPdf",
+        summary: "Download the completed report PDF",
+        tags: ["Reports"],
+        parameters: [
+          {
+            name: "jobId",
+            in: "path",
+            required: true,
+            schema: { type: "string" },
+          },
+        ],
+        responses: {
+          "200": {
+            description: "PDF attachment",
+            content: {
+              "application/pdf": {
+                schema: { type: "string", format: "binary" },
+              },
+            },
+          },
+          "404": { description: "Report job not found" },
+          "409": { description: "Report job is not complete or failed" },
+          "503": { description: "PDF renderer is not configured" },
         },
       },
     },
