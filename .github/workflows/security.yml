@@ -147,6 +147,7 @@ print(f'Generated pnpm-audit-{safe}.sarif with {len(results)} finding(s)')
 
   trivy:
     name: Container scan (${{ matrix.app }})
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -172,6 +173,84 @@ print(f'Generated pnpm-audit-{safe}.sarif with {len(results)} finding(s)')
         uses: aquasecurity/trivy-action@0.28.0
         with:
           image-ref: prism-${{ matrix.app }}:security-scan
-          format: table
+          format: json
+          output: trivy-image.json
           severity: HIGH,CRITICAL
           exit-code: "1"
+          trivyignores: .trivyignore
+      - name: Upload image scan report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-image-${{ matrix.app }}-${{ github.run_id }}
+          path: trivy-image.json
+          if-no-files-found: warn
+          retention-days: 30
+
+  trivy-filesystem:
+    name: Filesystem scan
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scan repository filesystem with Trivy
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,misconfig,secret
+          format: json
+          output: trivy-filesystem.json
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          trivyignores: .trivyignore
+      - name: Upload filesystem scan report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-filesystem-${{ github.run_id }}
+          path: trivy-filesystem.json
+          if-no-files-found: warn
+          retention-days: 30
+
+  trivy-released-images:
+    name: Released image scan (${{ matrix.app }})
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [server, web]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Set released image reference
+        id: image
+        env:
+          APP: ${{ matrix.app }}
+        run: echo "ref=ghcr.io/${GITHUB_REPOSITORY,,}-${APP}:latest" >> "$GITHUB_OUTPUT"
+      - name: Scan latest released image with Trivy
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ steps.image.outputs.ref }}
+          format: json
+          output: trivy-released-image.json
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          trivyignores: .trivyignore
+      - name: Upload released image scan report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-released-image-${{ matrix.app }}-${{ github.run_id }}
+          path: trivy-released-image.json
+          if-no-files-found: warn
+          retention-days: 30
