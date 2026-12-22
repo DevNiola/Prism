@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { config } from "../config";
 import {
   fingerprint,
