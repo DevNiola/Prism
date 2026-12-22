@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
-import { registry, replayQueueDepth, replayQueueActive, replayQueueFailed, aiBudgetHourlyRemaining, aiBudgetDailyRemaining, aiConcurrentActive } from "../metrics";
+import { registry, replayQueueDepth, replayQueueActive, replayQueueFailed, aiBudgetHourlyRemaining, aiBudgetDailyRemaining, aiConcurrentActive, rpcBreakerState } from "../metrics";
 import { replayQueue } from "../workers/queue";
+import { sorobanRpc } from "../rpc/client";
 import { getBudgetStatus } from "../budget/tracker";
 import { getCacheStats } from "../cache/manager";
 import { cacheHitsTotal, cacheMissesTotal } from "../metrics";
@@ -46,6 +47,19 @@ export async function metricsRoutes(app: FastifyInstance) {
     // cache manager instrumentation added below — getCacheStats() is exposed
     // for informational purposes only here.
     void cacheStats;
+
+    // Refresh RPC circuit-breaker gauge from the shared client's snapshot
+    try {
+      rpcBreakerState.set(
+        sorobanRpc.snapshot().state === "closed"
+          ? 0
+          : sorobanRpc.snapshot().state === "half-open"
+          ? 1
+          : 2,
+      );
+    } catch {
+      // Non-fatal
+    }
 
     const metricsOutput = await registry.metrics();
     return reply

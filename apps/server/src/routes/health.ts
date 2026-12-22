@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
-import { config } from "../config";
 import { getRedis } from "../redis";
 import { replayQueue } from "../workers/queue";
+import { sorobanRpc } from "../rpc/client";
 import { defaultRateLimiter } from "../middleware/rate-limiter";
 
 type DependencyStatus<T extends object = object> =
@@ -44,37 +44,32 @@ export async function healthRoutes(app: FastifyInstance) {
     "/health/ready",
     { preHandler: [defaultRateLimiter] },
     async (_request, reply) => {
-      const [redis, sorobanRpc, workerQueue] = await Promise.all([
+      const [redis, sorobanRpcStatus, workerQueue] = await Promise.all([
         checkDependency(async () => {
           await getRedis().ping();
           return {};
         }),
-        checkDependency(async () => {
-          const response = await fetch(config.sorobanRpcUrl, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              jsonrpc: "2.0",
-              id: 1,
-              method: "getHealth",
-            }),
-            signal: AbortSignal.timeout(5_000),
-          });
-          if (!response.ok) {
-            throw new Error(`RPC returned HTTP ${response.status}`);
-          }
-          const result = (await response.json()) as { error?: { message?: string } };
-          if (result.error) {
-            throw new Error(result.error.message || "RPC health request failed");
-          }
-          return {};
-        }),
+        checkDependency<{ breaker_state: string; stale_response: boolean }>(
+          async () => {
+            // RPC access is routed through the circuit breaker; an open breaker
+            // surfaces here as a dependency failure with its state attached.
+            const health = await sorobanRpc.getHealth();
+            return {
+              breaker_state: health.breaker_state as string,
+              stale_response: health.stale,
+            };
+          },
+        ),
         checkDependency(async () => ({
           depth: await replayQueue.getWaitingCount(),
         })),
       ]);
 
-      const dependencies = { redis, soroban_rpc: sorobanRpc, worker_queue: workerQueue };
+      const dependencies = {
+        redis,
+        soroban_rpc: sorobanRpcStatus,
+        worker_queue: workerQueue,
+      };
       const healthy = Object.values(dependencies).every(
         (dependency) => dependency.status === "up",
       );

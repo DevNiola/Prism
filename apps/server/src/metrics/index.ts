@@ -110,3 +110,34 @@ export const wsClientsActive = new Gauge({
   help: "Number of active WebSocket clients connected to the trace stream.",
   registers: [registry],
 });
+
+// ---------------------------------------------------------------------------
+// Soroban RPC circuit-breaker metrics
+// ---------------------------------------------------------------------------
+
+/** Breaker state as an ordinal: 0 = closed, 1 = half-open, 2 = open. */
+export const rpcBreakerState = new Gauge({
+  name: "prism_rpc_breaker_state",
+  help: "Circuit breaker state for Soroban RPC calls (0 closed, 1 half-open, 2 open).",
+  registers: [registry],
+});
+
+export const rpcBreakerStateTransitionsTotal = new Counter({
+  name: "prism_rpc_breaker_state_transitions_total",
+  help: "Circuit breaker state transitions, by previous and next state.",
+  labelNames: ["from", "to"] as const,
+  registers: [registry],
+});
+
+export const rpcCallsTotal = new Counter({
+  name: "prism_rpc_calls_total",
+  help: "Soroban RPC calls attempted, by method and outcome.",
+  labelNames: ["method", "result"] as const,
+  registers: [registry],
+});
+
+export const rpcStaleCacheResponsesTotal = new Counter({
+  name: "prism_rpc_stale_cache_responses_total",
+  help: "Responses served from the cached decode fallback while the breaker was open.",
+  registers: [registry],
+});

@@ -85,6 +85,22 @@ curl http://localhost:3001/health
 
 The [replay reference](api/replay-transaction.mdx) documents the Fastify placeholder, the job status response, and the CLI trace bridge.
 
+### RPC circuit breaker and cached decode fallback
+
+All Soroban RPC traffic from the Node server (replay decode admission and the readiness probe) is wrapped in a circuit breaker so Stellar node outages cannot stall workers:
+
+- **Closed** — calls pass through; consecutive failures increment the counter and any success resets it.
+- **Open** — after `RPC_BREAKER_FAILURE_THRESHOLD` consecutive failures, calls are suspended. If a cached decode exists for the transaction, it is served with `"served_from": "cache"` and `"stale": true`; otherwise the call fails fast with a circuit-open error.
+- **Half-open** — after `RPC_BREAKER_RESET_TIMEOUT_MS` a single probe is allowed; success closes the breaker, failure re-opens it for another window.
+
+Every state transition is logged and exported as `prism_rpc_breaker_state` (0 closed, 1 half-open, 2 open) and `prism_rpc_breaker_state_transitions_total`; call outcomes appear in `prism_rpc_calls_total` and cache-served fallbacks in `prism_rpc_stale_cache_responses_total`. Readiness responses include the breaker state under `dependencies.soroban_rpc.breaker_state` and flag stale payloads with `stale_response`.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `RPC_BREAKER_FAILURE_THRESHOLD` | `5` | Consecutive RPC failures before the circuit opens |
+| `RPC_BREAKER_RESET_TIMEOUT_MS` | `10000` | Half-open probe window after the circuit opens (ms) |
+| `RPC_TIMEOUT_MS` | `10000` | Per-call Soroban RPC timeout (ms) |
+
 ---
 
 ## Session
@@ -650,6 +666,9 @@ The server is configured via environment variables:
 | `CACHE_DECODE_TTL` | `86400` | Cache TTL for decoded results (seconds) |
 | `CACHE_PROFILE_TTL` | `3600` | Cache TTL for profiled results (seconds) |
 | `DEDUP_WINDOW_MS` | `10000` | Deduplication window for identical requests (ms) |
+| `RPC_BREAKER_FAILURE_THRESHOLD` | `5` | Consecutive RPC failures before the circuit opens |
+| `RPC_BREAKER_RESET_TIMEOUT_MS` | `10000` | Half-open probe window after the breaker opens (ms) |
+| `RPC_TIMEOUT_MS` | `10000` | Per-call Soroban RPC timeout (ms) |
 
 ---
 
