@@ -64,6 +64,7 @@ export class CircuitBreaker {
   private lastStateChangeAt: number | null = null;
   private openedAt: number | null = null;
   private totalTransitions = 0;
+  private halfOpenProbeInFlight = false;
 
   constructor(private readonly options: CircuitBreakerOptions) {}
 
@@ -85,10 +86,17 @@ export class CircuitBreaker {
 
   /** True when the caller is allowed to attempt an upstream call right now. */
   allowsCall(): boolean {
-    return this.currentState() !== "open";
+    const state = this.currentState();
+    if (state === "open") return false;
+    if (state === "half-open") {
+      if (this.halfOpenProbeInFlight) return false;
+      this.halfOpenProbeInFlight = true;
+    }
+    return true;
   }
 
   recordSuccess(): void {
+    this.halfOpenProbeInFlight = false;
     this.consecutiveFailures = 0;
     this.consecutiveSuccesses += 1;
     if (this.state === "half-open") {
@@ -98,6 +106,7 @@ export class CircuitBreaker {
   }
 
   recordFailure(): void {
+    this.halfOpenProbeInFlight = false;
     this.consecutiveSuccesses = 0;
     this.consecutiveFailures += 1;
     this.lastFailureAt = Date.now();

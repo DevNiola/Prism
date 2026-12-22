@@ -293,4 +293,28 @@ describe("SorobanRpcClient — breaker integration", () => {
     expect(breaker.currentState()).toBe("closed");
     expect(callsMade()).toBe(2);
   });
+
+  it("allows only one concurrent half-open probe", async () => {
+    const { client, breaker, callsMade } = buildClient(
+      [
+        { kind: "throw", message: "node restarting" },
+        { kind: "ok", result: { healthy: true } },
+      ],
+      {},
+      { failureThreshold: 1, resetTimeoutMs: 10 },
+    );
+
+    await expect(client.getTransaction("tx-probe", "testnet")).rejects.toThrow();
+    await sleep(20);
+    expect(breaker.currentState()).toBe("half-open");
+
+    const results = await Promise.allSettled([
+      client.getTransaction("tx-probe", "testnet"),
+      client.getTransaction("tx-probe", "testnet"),
+    ]);
+
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    expect(callsMade()).toBe(2);
+    expect(breaker.currentState()).toBe("closed");
+  });
 });
