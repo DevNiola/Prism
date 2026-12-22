@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { replayRateLimiter } from "../middleware/rate-limiter";
 import { errorEnvelope } from "../middleware/error-handler";
 import { replayPostBodySchema } from "../validators/schemas";
+import { replayQueue } from "../workers/queue";
 
 export async function replayRoutes(app: FastifyInstance) {
   app.post("/replay", { preHandler: [replayRateLimiter] }, async (request, reply) => {

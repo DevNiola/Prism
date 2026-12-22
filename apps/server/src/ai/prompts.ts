@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 export const PROMPT_VERSION = "v1";
 export const MAX_AI_INPUT_LENGTH = 10_000;
 
+// eslint-disable-next-line no-control-regex -- stripping control characters is the point
 const CONTROL_CHARACTERS = /[\u0000-\u001F\u007F-\u009F]/g;
 
 export function sanitizeUserInput(input: string): string {

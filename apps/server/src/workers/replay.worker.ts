@@ -16,7 +16,10 @@ export const worker = new Worker(
       request_id: requestId,
     });
 
-    let result = { report: job.data.report ?? null, explanation: null as any };
+    const result: { report: unknown; explanation: unknown } = {
+      report: job.data.report ?? null,
+      explanation: null,
+    };
 
     // After replay produces a diagnostic report, optionally generate an
     // AI explanation.  `job.data.report` is populated by the replay engine
@@ -90,7 +93,9 @@ export async function shutdownWorker(
   let remaining = 0;
   try {
     remaining = (await replayQueue.getWaitingCount()) + (await replayQueue.getActiveCount());
-  } catch {}
+  } catch (err) {
+    console.warn("Failed to read residual queue counts during shutdown:", err);
+  }
 
   console.log(
     `Shutdown summary: ${completedCount} jobs completed during lifetime, ${remaining} jobs remaining in queue`,

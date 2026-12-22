@@ -2,6 +2,12 @@ import { useEffect, useRef, useState, useCallback } from "react";
 
 import type { DiagnosticEventEntry } from "@/lib/types";
 
+export type WebSocketStatus =
+  | "connecting"
+  | "open"
+  | "reconnecting"
+  | "closed";
+
 export interface TraceNode {
   node: any;
   path: number[];

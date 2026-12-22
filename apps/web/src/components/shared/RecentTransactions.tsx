@@ -5,9 +5,17 @@ import { useSessionStore, type HistoryEntry } from "@/store/session";
 import { useToast } from "@/hooks/useToast";
 import { useRouter } from "next/navigation";
 
-function truncateHash(hash: string, chars = 8): string {
+export function truncateHash(hash: string, chars = 8): string {
   if (hash.length <= chars * 2 + 3) return hash;
   return `${hash.slice(0, chars)}...${hash.slice(-chars)}`;
+}
+
+/**
+ * Stable href for a history entry — mirrors the row click handler so the
+ * command palette and the recent-transactions list navigate identically.
+ */
+export function recentTransactionHref(entry: HistoryEntry): string {
+  return `/decode?txHash=${encodeURIComponent(entry.txHash)}`;
 }
 
 function formatTimestamp(ts: number): string {
