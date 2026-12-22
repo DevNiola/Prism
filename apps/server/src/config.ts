@@ -209,6 +209,7 @@ export const config: ServerConfig = {
   cache: {
     decodeTtl: numberValue("CACHE_DECODE_TTL", 300, { integer: true, min: 1 }),
     profileTtl: numberValue("CACHE_PROFILE_TTL", 3_600, { integer: true, min: 1 }),
+    hotTtl: numberValue("CACHE_HOT_TTL", 300, { integer: true, min: 1 }),
     dedupWindowMs: numberValue("DEDUP_WINDOW_MS", 10_000, { integer: true, min: 1 }),
   },
   rateLimit: {

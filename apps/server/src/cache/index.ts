@@ -11,4 +11,6 @@ export {
   getHitMissRatio,
   resetCacheStats,
   getOrFetchWithLock,
+  invalidateByTag,
 } from "./manager";
+export type { CacheSetOptions, CacheTtlTier } from "./manager";
