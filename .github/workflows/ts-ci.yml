@@ -6,6 +6,7 @@ on:
     paths:
       - "apps/web/**"
       - "apps/server/**"
+      - "packages/api-client/**"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
       - "package.json"
@@ -15,6 +16,7 @@ on:
     paths:
       - "apps/web/**"
       - "apps/server/**"
+      - "packages/api-client/**"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
       - "package.json"
@@ -80,3 +82,48 @@ jobs:
       - name: Test — server
         run: pnpm --filter grat-server test
         continue-on-error: false
+
+  openapi-client-check:
+    name: OpenAPI Client — schema drift check
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: "9"
+
+      - name: Get pnpm store directory
+        id: pnpm-cache
+        shell: bash
+        run: echo "STORE_PATH=$(pnpm store path --silent)" >> $GITHUB_OUTPUT
+
+      - name: Cache pnpm store
+        uses: actions/cache@v6
+        with:
+          path: ${{ steps.pnpm-cache.outputs.STORE_PATH }}
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-store-
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Regenerate API client from schema
+        run: pnpm dlx openapi-typescript apps/server/openapi.json --output packages/api-client/src/generated.ts
+
+      - name: Fail if generated client is out of date
+        run: |
+          if ! git diff --exit-code packages/api-client/src/generated.ts; then
+            echo "::error::The generated API client is out of date."
+            echo "::error::Run ./scripts/generate-api-client.sh and commit the result."
+            exit 1
+          fi
