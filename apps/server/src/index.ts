@@ -3,6 +3,7 @@ import { replayRoutes } from "./routes/replay";
 import { healthRoutes } from "./routes/health";
 import { sessionRoutes } from "./routes/session";
 import { aiRoutes } from "./routes/ai";
+import { metricsRoutes } from "./routes/metrics";
 import { config } from "./config";
 import { SessionStore } from "./session-store";
 
@@ -32,6 +33,7 @@ server.addHook("onClose", async () => {
 // Routes
 // ---------------------------------------------------------------------------
 server.register(healthRoutes);
+server.register(metricsRoutes);
 server.register(replayRoutes, { prefix: "/api" });
 server.register(sessionRoutes, { prefix: "/api" });
 server.register(aiRoutes, { prefix: "/api" });
