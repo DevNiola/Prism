@@ -483,6 +483,7 @@ mod tests {
             write_limit: 0,
             hotspots,
             warnings: vec![],
+            ..Default::default()
         }
     }
 

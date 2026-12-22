@@ -2,6 +2,21 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use uuid::Uuid;
 
+/// Aggregated budget consumption for a single named slot (host function or
+/// contract method).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct BudgetEntry {
+    /// Canonical name: a host-function symbol (e.g. `"map_new"`) or a
+    /// contract method name resolved via spec (e.g. `"transfer"`).
+    pub name: String,
+    /// Number of times this slot was entered during the transaction.
+    pub invocation_count: u64,
+    /// Sum of CPU instructions charged to this slot.
+    pub cpu_instructions: u64,
+    /// Sum of memory bytes charged to this slot.
+    pub memory_bytes: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TraceId(pub String);
 
@@ -110,6 +125,17 @@ pub struct ResourceProfile {
     pub hotspots: Vec<ResourceHotspot>,
 
     pub warnings: Vec<String>,
+
+    /// CPU and memory breakdown per host function (e.g. `map_new`, `vec_push`).
+    /// Ordered by descending CPU instructions; at most `TOP_N` entries.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub host_fn_breakdown: Vec<BudgetEntry>,
+
+    /// CPU and memory breakdown per contract method resolved via the contract
+    /// spec (e.g. `transfer`, `mint`).
+    /// Ordered by descending CPU instructions; at most `TOP_N` entries.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub method_breakdown: Vec<BudgetEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

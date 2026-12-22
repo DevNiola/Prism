@@ -1,14 +1,7 @@
+import type { BudgetEntry, ResourceProfileResponse } from "@/lib/api";
+
 interface ResourceProfileProps {
-  profile: {
-    cpu_used: number;
-    memory_used: number;
-    cpu_limit: number;
-    memory_limit: number;
-    read_bytes: number;
-    read_limit: number;
-    write_bytes: number;
-    write_limit: number;
-  };
+  profile: ResourceProfileResponse;
 }
 
 function ResourceBar({
@@ -57,7 +50,76 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1 << (i * 10))).toFixed(i > 0 ? 2 : 0)} ${units[i]}`;
 }
 
+/** Renders a top-N breakdown table for host functions or contract methods. */
+function BreakdownTable({
+  title,
+  entries,
+  totalCpu,
+}: {
+  title: string;
+  entries: BudgetEntry[];
+  totalCpu: number;
+}) {
+  if (entries.length === 0) return null;
+
+  return (
+    <div>
+      <h3 className="text-base font-semibold mb-2">{title}</h3>
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm text-left border-collapse">
+          <thead>
+            <tr className="border-b border-gray-200 text-gray-500">
+              <th className="py-1 pr-4 font-medium">Name</th>
+              <th className="py-1 pr-4 font-medium text-right">Calls</th>
+              <th className="py-1 pr-4 font-medium text-right">CPU (insns)</th>
+              <th className="py-1 pr-4 font-medium text-right">CPU %</th>
+              <th className="py-1 font-medium text-right">Memory</th>
+            </tr>
+          </thead>
+          <tbody>
+            {entries.map((entry) => {
+              const cpuPct =
+                totalCpu > 0
+                  ? ((entry.cpu_instructions / totalCpu) * 100).toFixed(1)
+                  : "0.0";
+              const isHot = parseFloat(cpuPct) > 20;
+              return (
+                <tr
+                  key={entry.name}
+                  className="border-b border-gray-100 hover:bg-gray-50"
+                >
+                  <td className="py-1 pr-4 font-mono">{entry.name}</td>
+                  <td className="py-1 pr-4 text-right text-gray-600">
+                    {entry.invocation_count}
+                  </td>
+                  <td className="py-1 pr-4 text-right">
+                    {entry.cpu_instructions.toLocaleString()}
+                  </td>
+                  <td
+                    className={`py-1 pr-4 text-right font-medium ${
+                      isHot ? "text-red-600" : "text-gray-700"
+                    }`}
+                  >
+                    {cpuPct}%
+                  </td>
+                  <td className="py-1 text-right text-gray-600">
+                    {formatBytes(entry.memory_bytes)}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
 export function ResourceProfile({ profile }: ResourceProfileProps) {
+  const hostFnBreakdown = profile.host_fn_breakdown ?? [];
+  const methodBreakdown = profile.method_breakdown ?? [];
+  const hasBreakdown = hostFnBreakdown.length > 0 || methodBreakdown.length > 0;
+
   return (
     <div className="bg-white rounded-lg shadow p-6">
       <h2 className="text-xl font-semibold mb-4">Resource Profile</h2>
@@ -76,14 +138,14 @@ export function ResourceProfile({ profile }: ResourceProfileProps) {
         />
         <ResourceBar
           label="Read Bytes"
-          used={profile.read_bytes}
-          limit={profile.read_limit}
+          used={profile.read_bytes ?? 0}
+          limit={profile.read_limit ?? 0}
           format={(v) => formatBytes(v)}
         />
         <ResourceBar
           label="Write Bytes"
-          used={profile.write_bytes}
-          limit={profile.write_limit}
+          used={profile.write_bytes ?? 0}
+          limit={profile.write_limit ?? 0}
           format={(v) => formatBytes(v)}
         />
       </div>
@@ -94,6 +156,26 @@ export function ResourceProfile({ profile }: ResourceProfileProps) {
             Resource usage is approaching limits. Consider optimizing contract
             code.
           </p>
+        </div>
+      )}
+
+      {hasBreakdown && (
+        <div className="mt-6 space-y-6 border-t border-gray-100 pt-6">
+          <h3 className="text-base font-semibold text-gray-700">
+            Budget Breakdown
+          </h3>
+
+          <BreakdownTable
+            title="By Contract Method"
+            entries={methodBreakdown}
+            totalCpu={profile.cpu_used}
+          />
+
+          <BreakdownTable
+            title="By Host Function"
+            entries={hostFnBreakdown}
+            totalCpu={profile.cpu_used}
+          />
         </div>
       )}
     </div>
