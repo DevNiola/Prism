@@ -361,6 +361,126 @@ const openapiDocument = {
         },
       },
     },
+    "/api/reports/render": {
+      post: {
+        operationId: "renderReportMarkdown",
+        summary: "Render a stored diagnostic report as deterministic Markdown",
+        tags: ["Reports"],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["report"],
+                properties: {
+                  report: { type: "object" },
+                  tx_hash: { type: "string" },
+                  network: { type: "string" },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          "200": {
+            description: "Rendered markdown with a stable content checksum",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    format: { type: "string", example: "markdown" },
+                    checksum: { type: "string" },
+                    markdown: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+          "400": { description: "Invalid report payload" },
+          "413": { description: "Report payload too large" },
+        },
+      },
+    },
+    "/api/reports/pdf": {
+      post: {
+        operationId: "queueReportPdf",
+        summary: "Queue asynchronous headless PDF rendering for a report",
+        tags: ["Reports"],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["report"],
+                properties: {
+                  report: { type: "object" },
+                  tx_hash: { type: "string" },
+                  network: { type: "string" },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          "202": {
+            description: "Rendering job accepted",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    jobId: { type: "string" },
+                    status: { type: "string", example: "queued" },
+                    poll: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+          "400": { description: "Invalid report payload" },
+          "413": { description: "Report payload too large" },
+        },
+      },
+    },
+    "/api/reports/jobs/{jobId}": {
+      get: {
+        operationId: "getReportJob",
+        summary: "Poll report rendering job lifecycle",
+        tags: ["Reports"],
+        parameters: [
+          {
+            name: "jobId",
+            in: "path",
+            required: true,
+            schema: { type: "string" },
+          },
+        ],
+        responses: {
+          "200": {
+            description:
+              "Job status (queued | running | done | failed) with optional result",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    jobId: { type: "string" },
+                    status: { type: "string", example: "done" },
+                    progress: { type: "number" },
+                    result: { type: "object" },
+                    failed_reason: { type: "string", nullable: true },
+                  },
+                },
+              },
+            },
+          },
+          "404": { description: "Report job not found" },
+        },
+      },
+    },
   },
   components: {
     securitySchemes: {

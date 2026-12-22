@@ -5,10 +5,12 @@ import { healthRoutes } from "./routes/health";
 import { sessionRoutes } from "./routes/session";
 import { aiRoutes } from "./routes/ai";
 import { cacheRoutes } from "./routes/cache";
+import { reportRoutes } from "./routes/reports";
 import { openapiRoute } from "./routes/openapi";
 import { config, assertValidConfig } from "./config";
 import { SessionStore } from "./session-store";
 import { shutdownWorker } from "./workers/replay.worker";
+import { shutdownReportWorker } from "./workers/report.worker";
 import { registerErrorHandler } from "./middleware/error-handler";
 
 // Validate configuration on startup
@@ -159,6 +161,7 @@ server.register(replayRoutes, { prefix: "/api" });
 server.register(sessionRoutes, { prefix: "/api" });
 server.register(aiRoutes, { prefix: "/api" });
 server.register(cacheRoutes, { prefix: "/api" });
+server.register(reportRoutes, { prefix: "/api" });
 server.register(openapiRoute);
 
 // ---------------------------------------------------------------------------
@@ -191,7 +194,10 @@ async function handleGracefulShutdown(signal: string) {
     // 1. Drain and close replay worker queue
     await shutdownWorker(timeoutMs);
 
-    // 2. Stop accepting new HTTP requests and close Fastify
+    // 2. Drain and close the report rendering worker
+    await shutdownReportWorker(timeoutMs);
+
+    // 3. Stop accepting new HTTP requests and close Fastify
     await server.close();
 
     clearTimeout(forceTimer);

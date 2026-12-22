@@ -44,4 +44,18 @@ export const replayDLQ = new Queue("replay-dlq", {
   },
 });
 
+/**
+ * Report rendering queue — Markdown is rendered synchronously; PDF rendering
+ * is the asynchronous follow-up stage executed by workers/report.worker.ts.
+ */
+export const reportQueue = new Queue("report-render", {
+  connection: { url: config.redisUrl },
+  defaultJobOptions: {
+    attempts: 2,
+    backoff: { type: "exponential", delay: 1_000 },
+    removeOnComplete: { count: 200 },
+    removeOnFail: { count: 200 },
+  },
+});
+
 export { REPLAY_LOCK_DURATION_MS };
