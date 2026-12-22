@@ -12,7 +12,7 @@ export async function metricsRoutes(app: FastifyInstance) {
    * Scrapes queue depth, budget gauges, and cache counters before responding
    * so values are always current.
    */
-  app.get("/v1/metrics", async (_request, reply) => {
+  app.get("/metrics", async (_request, reply) => {
     // Refresh queue depth gauges
     try {
       const [waiting, active, failed] = await Promise.all([

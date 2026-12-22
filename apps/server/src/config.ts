@@ -50,6 +50,15 @@ type ServerConfig = {
     /** Hard timeout for a single replay run (ms). */
     timeoutMs: number;
   };
+  /** API versioning and deprecation policy. */
+  apiVersioning: {
+    /** Sunset date (HTTP-date) applied to deprecated surfaces. */
+    sunsetHttpDate: string;
+    /** Whether the deprecated legacy /api alias keeps being served. */
+    legacyAliasEnabled: boolean;
+    /** Only supported major version. */
+    supportedMajorVersion: number;
+  };
 };
 
 function loadEnvironment(): Environment {
@@ -124,6 +133,21 @@ function validateUrl(name: string, value: string, protocols: string[]): string {
 
 function urlValue(name: string, fallback: string, protocols: string[]): string {
   return validateUrl(name, stringValue(name, fallback), protocols);
+}
+
+/**
+ * Resolve a sunset-style date: accepts an HTTP-date or an ISO 8601 timestamp
+ * and always returns an HTTP-date suitable for the Sunset response header.
+ */
+function httpDateValue(name: string, fallback: string): string {
+  const raw = stringValue(name, fallback);
+  const parsed = new Date(raw);
+  if (Number.isNaN(parsed.getTime())) {
+    throw new Error(
+      `Invalid ${name}: expected an HTTP-date or ISO 8601 timestamp, got "${raw}"`,
+    );
+  }
+  return parsed.toUTCString();
 }
 
 /**
@@ -226,6 +250,13 @@ export const config: ServerConfig = {
     replayLimit: numberValue("RATE_LIMIT_REPLAY", 5, { integer: true, min: 1 }),
     defaultLimit: numberValue("RATE_LIMIT_DEFAULT", 30, { integer: true, min: 1 }),
     windowSec: numberValue("RATE_LIMIT_WINDOW_SEC", 60, { integer: true, min: 1 }),
+  },
+
+  // API versioning / deprecation policy
+  apiVersioning: {
+    sunsetHttpDate: httpDateValue("API_SUNSET_DATE", "Wed, 22 Dec 2027 00:00:00 GMT"),
+    legacyAliasEnabled: environment.API_LEGACY_ALIAS !== "false",
+    supportedMajorVersion: 1,
   },
 
   // Replay worker
