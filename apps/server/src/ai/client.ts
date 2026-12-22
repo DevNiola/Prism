@@ -22,7 +22,6 @@ import {
 } from "./prompts";
 import {
   AIResponseValidationError,
-  sanitizeMarkdownText,
   parseAIExplanationForClient,
 } from "./schema";
 import type { AIExplanation } from "./types";
