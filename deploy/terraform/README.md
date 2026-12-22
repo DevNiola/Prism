@@ -147,3 +147,23 @@ for 30 days. Review AWS quotas, pricing, and the Terraform plan before applying.
   state.
 - Do not commit `terraform.tfvars`, `*.tfstate`, or `*.tfstate.*` files — they
   are covered by `.gitignore`.
+
+## OIDC Authentication (rotation-free)
+
+The GitHub Actions workflows (`terraform-drift.yml`, `terraform-apply.yml`)
+authenticate to AWS via GitHub's OIDC provider — no static credentials are
+stored in secrets.
+
+See [docs/oidc-setup.md](docs/oidc-setup.md) for the one-time IAM setup,
+the least-privilege permission list, and troubleshooting guidance.
+
+**Required repository secret (replace static credentials with this):**
+
+| Secret | Description |
+|--------|-------------|
+| `AWS_OIDC_ROLE_ARN` | ARN of the IAM role to assume via OIDC |
+
+**Secrets to remove after OIDC is configured:**
+
+- `AWS_ACCESS_KEY_ID`
+- `AWS_SECRET_ACCESS_KEY`
