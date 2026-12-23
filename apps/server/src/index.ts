@@ -8,6 +8,7 @@ import { cacheRoutes } from "./routes/cache";
 import { config, assertValidConfig } from "./config";
 import { SessionStore } from "./session-store";
 import { shutdownWorker } from "./workers/replay.worker";
+import { gracefulShutdown, setReadinessState } from "./shutdown";
 
 // Validate configuration on startup
 assertValidConfig(config);
@@ -69,9 +70,11 @@ server.decorate("sessionStore", sessionStore);
 
 // Ensure the Redis connection is live before accepting traffic, and close it
 // cleanly when the process shuts down.
+// Flip readiness to "ready" once the server is fully started.
 server.addHook("onReady", async () => {
   await sessionStore.connect();
   server.log.info("Session store connected to Redis");
+  setReadinessState("ready");
 });
 
 server.addHook("onClose", async () => {
@@ -100,7 +103,7 @@ server.listen({ port: config.port, host: "0.0.0.0" }, (err) => {
 });
 
 // ---------------------------------------------------------------------------
-// Graceful Shutdown on SIGINT / SIGTERM
+// Graceful Shutdown on SIGINT / SIGTERM (issue #673)
 // ---------------------------------------------------------------------------
 let isShuttingDown = false;
 
@@ -116,11 +119,11 @@ async function handleGracefulShutdown(signal: string) {
   }, timeoutMs);
 
   try {
-    // 1. Drain and close replay worker queue
-    await shutdownWorker(timeoutMs);
-
-    // 2. Stop accepting new HTTP requests and close Fastify
-    await server.close();
+    await gracefulShutdown({
+      server,
+      shutdownWorkerFn: shutdownWorker,
+      timeoutMs,
+    });
 
     clearTimeout(forceTimer);
     server.log.info("Server shut down cleanly");
