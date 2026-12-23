@@ -57,6 +57,38 @@ Compose starts Redis 7 with append-only persistence in the named `redis-data` vo
 
 For a Redis instance with authentication, supply its complete connection URL through `REDIS_URL`, for example `rediss://:password@redis.example.net:6380`. URL-encode reserved characters in credentials. The Compose Redis service is intended for a single-host deployment; use a managed or separately operated Redis service when you need high availability.
 
+## Replay worker scheduling and priority classes
+
+The replay worker processes jobs across three priority lanes so long-running batch workloads cannot starve interactive user decode requests:
+
+| Priority class | Queue lane | Default weight | Typical workload |
+| --- | --- | --- | --- |
+| `interactive` | `replay` | `6` | Interactive user decode and single-transaction debug requests |
+| `batch` | `replay-batch` | `3` | Background batch transaction replays |
+| `maintenance` | `replay-maintenance` | `1` | Low-priority backfill and maintenance jobs |
+
+Within each scheduling round, higher-priority classes with remaining round credits dispatch first (`interactive` > `batch` > `maintenance`). Once a class exhausts its round weight, queued lower-priority lanes receive their weighted share before credits replenish. To prevent indefinite starvation under sustained interactive load, any waiting lane whose head job exceeds `REPLAY_STARVATION_MAX_WAIT_MS` or whose deferral count reaches `REPLAY_STARVATION_MAX_DEFERRALS` is promoted immediately.
+
+### Configuration knobs
+
+| Environment variable | Default | Minimum | Description |
+| --- | --- | --- | --- |
+| `REPLAY_WORKER_CONCURRENCY` | `4` | `1` | Maximum concurrent replay jobs executed across all priority lanes combined. |
+| `REPLAY_WEIGHT_INTERACTIVE` | `6` | `1` | Weighted fair scheduling credits per round for `interactive` jobs. |
+| `REPLAY_WEIGHT_BATCH` | `3` | `1` | Weighted fair scheduling credits per round for `batch` jobs. |
+| `REPLAY_WEIGHT_MAINTENANCE` | `1` | `1` | Weighted fair scheduling credits per round for `maintenance` jobs. |
+| `REPLAY_STARVATION_MAX_WAIT_MS` | `30000` | `100` | Maximum queue wait time (ms) before a lower-priority lane is promoted. |
+| `REPLAY_STARVATION_MAX_DEFERRALS` | `10` | `1` | Maximum consecutive deferrals before a waiting lane is guaranteed a dispatch slot. |
+
+### Queue metrics
+
+The Prometheus endpoint (`GET /v1/metrics`) exposes both aggregate and per-class replay queue metrics labeled by `priority_class` (`interactive`, `batch`, `maintenance`):
+
+- `prism_replay_queue_depth_by_class{priority_class}` — waiting jobs per priority class.
+- `prism_replay_queue_active_by_class{priority_class}` — currently executing jobs per priority class.
+- `prism_replay_queue_wait_seconds{priority_class}` — histogram of job queue wait times before execution.
+- `prism_replay_queue_starvation_promotions_total{priority_class}` — counter of anti-starvation promotions per class.
+
 ## Nginx reverse proxy
 
 Install nginx on the Docker host and create `/etc/nginx/sites-available/prism` (replace the domain):
