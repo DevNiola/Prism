@@ -8,6 +8,7 @@ import { cacheRoutes } from "./routes/cache";
 import { config, assertValidConfig } from "./config";
 import { SessionStore } from "./session-store";
 import { shutdownWorker } from "./workers/replay.worker";
+import { registerTraceContext } from "./middleware/trace-context";
 
 // Validate configuration on startup
 assertValidConfig(config);
@@ -40,6 +41,11 @@ const server = Fastify({
     },
   },
 });
+
+// ---------------------------------------------------------------------------
+// Distributed Tracing: trace ID propagation (issue #674)
+// ---------------------------------------------------------------------------
+registerTraceContext(server);
 
 // ---------------------------------------------------------------------------
 // Distributed Tracing: Return X-Request-ID header on all responses

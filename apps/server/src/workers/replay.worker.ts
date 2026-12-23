@@ -9,10 +9,13 @@ export const worker = new Worker(
   "replay",
   async (job) => {
     const requestId = job.data.requestId;
+    const traceId: string = job.data.trace_id ?? job.data.requestId ?? job.id ?? "unknown";
+
     logger.info(`Processing replay job ${job.id}: ${job.data.txHash}`, {
       job_id: job.id,
       tx_hash: job.data.txHash,
       request_id: requestId,
+      trace_id: traceId,
     });
 
     let result = { report: job.data.report ?? null, explanation: null as any };
@@ -32,6 +35,7 @@ export const worker = new Worker(
           {
             job_id: job.id,
             request_id: requestId,
+            trace_id: traceId,
             tokens_used: explanation.tokens_used,
             cached: explanation.cached,
           },
@@ -42,6 +46,7 @@ export const worker = new Worker(
         logger.warn(`AI explanation failed for job ${job.id}`, {
           job_id: job.id,
           request_id: requestId,
+          trace_id: traceId,
           error: String(err),
         });
         return { report: job.data.report, explanation: null };
