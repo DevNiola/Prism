@@ -1,8 +1,18 @@
 import Redis from "ioredis";
 import { randomBytes } from "crypto";
+import type { SessionHistoryQuery, CursorPayload } from "./validators/schemas";
+import {
+  decodeCursor,
+  encodeCursor,
+  SESSION_PAGE_SIZE_DEFAULT,
+  SESSION_PAGE_SIZE_MAX,
+} from "./validators/schemas";
 
 /** How long (seconds) a session stays alive in Redis without a heartbeat. */
 const SESSION_TTL_SECONDS = 3600; // 1 hour
+
+/** Sorted-set key that tracks all sessions ordered by creation time. */
+const SESSION_INDEX_KEY = "grat:session-index";
 
 export interface SessionMeta {
   /** Opaque unique identifier for this debug session. */
@@ -48,6 +58,12 @@ interface StateDiffEntry {
   before?: string;
   after?: string;
   change_type: string;
+}
+
+export interface SessionHistoryPage {
+  sessions: Omit<SessionMeta, "token">[];
+  nextCursor: string | null;
+  total: number;
 }
 
 function redisKey(sessionId: string): string {
@@ -97,14 +113,122 @@ export class SessionStore {
       traceSnapshot: null,
     };
 
-    await this.redis.set(
-      redisKey(sessionId),
-      JSON.stringify(meta),
-      "EX",
-      SESSION_TTL_SECONDS,
-    );
+    const pipeline = this.redis.pipeline();
+    pipeline.set(redisKey(sessionId), JSON.stringify(meta), "EX", SESSION_TTL_SECONDS);
+    // Index entry: score = unix-ms timestamp for stable ordering by creation time.
+    pipeline.zadd(SESSION_INDEX_KEY, Date.parse(now), sessionId);
+    await pipeline.exec();
 
     return meta;
+  }
+
+  /**
+   * Return a paginated, filtered list of sessions ordered by (createdAt DESC, sessionId ASC).
+   * The cursor is an opaque base64url token encoding { createdAt, sessionId }.
+   */
+  async list(query: SessionHistoryQuery = {}): Promise<SessionHistoryPage> {
+    const limit = Math.min(
+      Math.max(1, query.limit ?? SESSION_PAGE_SIZE_DEFAULT),
+      SESSION_PAGE_SIZE_MAX,
+    );
+
+    // Determine the cursor position in the sorted set.
+    let cursorScore = Number.POSITIVE_INFINITY;
+    let cursorId: string | null = null;
+
+    if (query.cursor) {
+      const payload: CursorPayload | null = decodeCursor(query.cursor);
+      if (!payload) {
+        throw Object.assign(new Error("Invalid cursor"), { statusCode: 400 });
+      }
+      cursorScore = Date.parse(payload.createdAt);
+      cursorId = payload.sessionId;
+    }
+
+    // Pull all candidate IDs from the sorted set in reverse order (newest first).
+    // We use ZREVRANGEBYSCORE with the cursor score as the upper bound.
+    // Because multiple sessions can share the same millisecond we over-fetch and
+    // apply tie-breaking in memory, which keeps the approach stable under
+    // concurrent inserts without locking.
+    const OVER_FETCH = limit * 5 + 20;
+    const rawIds: string[] = await this.redis.zrevrangebyscore(
+      SESSION_INDEX_KEY,
+      cursorScore,
+      "-inf",
+      "LIMIT",
+      0,
+      OVER_FETCH,
+    );
+
+    // Fetch session data for all candidates in a single pipeline call.
+    if (rawIds.length === 0) {
+      return { sessions: [], nextCursor: null, total: await this.redis.zcard(SESSION_INDEX_KEY) };
+    }
+
+    const pipeline = this.redis.pipeline();
+    for (const id of rawIds) {
+      pipeline.get(redisKey(id));
+    }
+    const results = await pipeline.exec();
+
+    const candidates: SessionMeta[] = [];
+    for (let i = 0; i < rawIds.length; i++) {
+      const raw = results?.[i]?.[1] as string | null;
+      if (!raw) continue; // expired
+      try {
+        candidates.push(JSON.parse(raw) as SessionMeta);
+      } catch {
+        // skip corrupted entries
+      }
+    }
+
+    // Apply cursor tie-break: skip entries that fall at the same millisecond
+    // but were already delivered in the previous page.
+    let startIdx = 0;
+    if (cursorId) {
+      // Find the cursor entry and skip everything up to and including it.
+      const idx = candidates.findIndex(
+        (s) => s.sessionId === cursorId && Date.parse(s.createdAt) === cursorScore,
+      );
+      if (idx !== -1) startIdx = idx + 1;
+    }
+    const afterCursor = candidates.slice(startIdx);
+
+    // Apply filters.
+    const filtered = afterCursor.filter((s) => {
+      if (query.network && s.network !== query.network) return false;
+      if (query.from && new Date(s.createdAt) < new Date(query.from)) return false;
+      if (query.to && new Date(s.createdAt) > new Date(query.to)) return false;
+      if (query.errorCode) {
+        const errField = s.traceSnapshot?.error ?? "";
+        if (!errField.toLowerCase().includes(query.errorCode.toLowerCase())) return false;
+      }
+      if (query.errorSeverity && query.errorSeverity !== "none") {
+        // Map severity to a check: a session qualifies when its snapshot has an
+        // error (any non-empty error string satisfies "error"/"warning"/"fatal").
+        const hasError = !!(s.traceSnapshot?.error);
+        if (!hasError) return false;
+      }
+      return true;
+    });
+
+    const page = filtered.slice(0, limit);
+    const hasMore = filtered.length > limit;
+
+    let nextCursor: string | null = null;
+    if (hasMore && page.length > 0) {
+      const last = page[page.length - 1];
+      nextCursor = encodeCursor({ createdAt: last.createdAt, sessionId: last.sessionId });
+    }
+
+    // Strip tokens before returning.
+    const sanitised = page.map(({ token: _t, ...rest }) => rest);
+
+    return {
+      sessions: sanitised,
+      nextCursor,
+      total: await this.redis.zcard(SESSION_INDEX_KEY),
+    };
   }
 
   /**
@@ -153,10 +277,14 @@ export class SessionStore {
 
   /**
    * Remove a session immediately (e.g. CLI closes the debug session).
+   * Also removes the entry from the sorted-set index.
    */
   async delete(sessionId: string): Promise<boolean> {
-    const result = await this.redis.del(redisKey(sessionId));
-    return result === 1;
+    const pipeline = this.redis.pipeline();
+    pipeline.del(redisKey(sessionId));
+    pipeline.zrem(SESSION_INDEX_KEY, sessionId);
+    const results = await pipeline.exec();
+    return (results?.[0]?.[1] as number) === 1;
   }
 
   /**

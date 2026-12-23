@@ -5,6 +5,7 @@ import { healthRoutes } from "./routes/health";
 import { sessionRoutes } from "./routes/session";
 import { aiRoutes } from "./routes/ai";
 import { cacheRoutes } from "./routes/cache";
+import { openApiDocument } from "./routes/openapi";
 import { config, assertValidConfig } from "./config";
 import { SessionStore } from "./session-store";
 import { shutdownWorker } from "./workers/replay.worker";
@@ -88,6 +89,12 @@ server.register(sessionRoutes, { prefix: "/api" });
 server.register(aiRoutes, { prefix: "/api" });
 server.register(cacheRoutes, { prefix: "/api" });
 server.register(cacheRoutes);
+
+// Serve the OpenAPI document at a stable URL.
+server.get("/openapi.json", async (_req, reply) => {
+  reply.header("Content-Type", "application/json");
+  return reply.send(openApiDocument);
+});
 
 // ---------------------------------------------------------------------------
 // Start
