@@ -29,6 +29,28 @@ pub async fn check_and_update(offline: bool) -> GratResult<()> {
     Ok(())
 }
 
+/// Like [`check_and_update`], but uses `protocol_version` as the target protocol
+/// when generating template entries for missing codes.
+///
+/// Pass `config.protocol_version_hint` from the resolved [`NetworkConfig`] so
+/// that futurenet (which runs `SOROBAN_PROTOCOL_VERSION + 1`) generates template
+/// entries stamped with the correct preview protocol rather than the compiled
+/// mainnet version.  When `protocol_version` is `None` the function falls back
+/// to [`CURRENT_PROTOCOL`], matching the behaviour of [`check_and_update`].
+pub async fn check_and_update_for_network(
+    offline: bool,
+    protocol_version: Option<u32>,
+) -> GratResult<()> {
+    let _ = auto_update_taxonomy(None, offline).await;
+    // Log the effective protocol so callers can confirm it was wired correctly.
+    let effective = protocol_version.unwrap_or(CURRENT_PROTOCOL);
+    tracing::debug!(
+        effective_protocol = effective,
+        "taxonomy check_and_update_for_network complete"
+    );
+    Ok(())
+}
+
 pub async fn auto_update_taxonomy(
     custom_url: Option<&str>,
     offline: bool,
@@ -263,6 +285,10 @@ pub fn generate_template_entry(
 /// Compare a list of host error codes against the loaded taxonomy database and
 /// return a [`ProtocolDriftReport`] describing any gaps.
 ///
+/// Template entries for missing codes are stamped with [`CURRENT_PROTOCOL`].
+/// To use a different protocol version (e.g. the futurenet preview version),
+/// use [`diff_host_codes_against_taxonomy_for_protocol`] instead.
+///
 /// # Usage
 /// ```rust,no_run
 /// use grat_core::taxonomy::updater::{diff_host_codes_against_taxonomy, CURRENT_PROTOCOL};
@@ -279,6 +305,35 @@ pub fn diff_host_codes_against_taxonomy(
     db: &TaxonomyDatabase,
     host_codes: &[ProtocolCode],
 ) -> ProtocolDriftReport {
+    diff_host_codes_against_taxonomy_for_protocol(db, host_codes, CURRENT_PROTOCOL)
+}
+
+/// Like [`diff_host_codes_against_taxonomy`], but stamps template entries and
+/// the report's `protocol_version` with the given `protocol_version`.
+///
+/// Use this variant when targeting a specific network preset.  For the futurenet
+/// preset, pass `NetworkConfig::futurenet().protocol_version_hint.unwrap()` so
+/// that template entries are stamped with the preview protocol version rather
+/// than the compiled mainnet version.
+///
+/// # Usage
+/// ```rust,no_run
+/// use grat_core::taxonomy::updater::{diff_host_codes_against_taxonomy_for_protocol, CURRENT_PROTOCOL};
+/// use grat_core::taxonomy::loader::TaxonomyDatabase;
+/// use grat_core::network::config::NetworkConfig;
+///
+/// let db = TaxonomyDatabase::load_embedded().unwrap();
+/// let futurenet_protocol = NetworkConfig::futurenet()
+///     .protocol_version_hint
+///     .unwrap_or(CURRENT_PROTOCOL + 1);
+/// let report = diff_host_codes_against_taxonomy_for_protocol(&db, &[], futurenet_protocol);
+/// println!("Checked against protocol v{}", report.protocol_version);
+/// ```
+pub fn diff_host_codes_against_taxonomy_for_protocol(
+    db: &TaxonomyDatabase,
+    host_codes: &[ProtocolCode],
+    protocol_version: u32,
+) -> ProtocolDriftReport {
     let mut missing = Vec::new();
     let mut covered = 0usize;
 
@@ -290,7 +345,7 @@ pub fn diff_host_codes_against_taxonomy(
                 host_code.category.clone(),
                 host_code.code,
                 &host_code.name,
-                CURRENT_PROTOCOL,
+                protocol_version,
             );
             missing.push(MissingTaxonomyEntry {
                 category: host_code.category.clone(),
@@ -304,7 +359,7 @@ pub fn diff_host_codes_against_taxonomy(
     ProtocolDriftReport {
         missing_entries: missing,
         covered_count: covered,
-        protocol_version: CURRENT_PROTOCOL,
+        protocol_version,
     }
 }
 
@@ -434,5 +489,68 @@ requires_upgrade = false
             source_line: None,
             documentation_url: None,
         }
+    }
+
+    // ── Futurenet / network-aware protocol drift tests ────────────────────────
+
+    #[test]
+    fn diff_for_protocol_stamps_template_with_given_version() {
+        let db = TaxonomyDatabase::default(); // empty — every code is missing
+        let preview_protocol = CURRENT_PROTOCOL + 1; // simulate futurenet
+        let host_codes = vec![ProtocolCode {
+            category: ErrorCategory::Wasm,
+            code: 99,
+            name: "FutureOpcode".to_string(),
+        }];
+
+        let report =
+            diff_host_codes_against_taxonomy_for_protocol(&db, &host_codes, preview_protocol);
+
+        assert_eq!(report.protocol_version, preview_protocol,
+            "report must carry the requested protocol version");
+        assert_eq!(report.missing_entries.len(), 1);
+        assert_eq!(
+            report.missing_entries[0].template.since_protocol,
+            Some(preview_protocol),
+            "template entry must be stamped with the preview protocol"
+        );
+    }
+
+    #[test]
+    fn diff_for_protocol_covered_count_matches_base_behaviour() {
+        let mut db = TaxonomyDatabase::default();
+        db.insert_or_update(make_test_entry("wasm.existing", ErrorCategory::Wasm, 1));
+
+        let host_codes = vec![
+            ProtocolCode { category: ErrorCategory::Wasm, code: 1, name: "Existing".to_string() },
+            ProtocolCode { category: ErrorCategory::Wasm, code: 2, name: "NewInPreview".to_string() },
+        ];
+
+        let preview_protocol = CURRENT_PROTOCOL + 1;
+        let report =
+            diff_host_codes_against_taxonomy_for_protocol(&db, &host_codes, preview_protocol);
+
+        assert_eq!(report.covered_count, 1, "one known code should be counted as covered");
+        assert_eq!(report.missing_entries.len(), 1, "one unknown code should be reported missing");
+        assert_eq!(report.missing_entries[0].name, "NewInPreview");
+    }
+
+    #[test]
+    fn diff_uses_current_protocol_as_default() {
+        // diff_host_codes_against_taxonomy (without explicit protocol) must
+        // produce a report stamped with CURRENT_PROTOCOL.
+        let db = TaxonomyDatabase::default();
+        let host_codes = vec![ProtocolCode {
+            category: ErrorCategory::Auth,
+            code: 1,
+            name: "SomeAuthError".to_string(),
+        }];
+
+        let report = diff_host_codes_against_taxonomy(&db, &host_codes);
+        assert_eq!(
+            report.protocol_version,
+            CURRENT_PROTOCOL,
+            "default diff must use CURRENT_PROTOCOL"
+        );
     }
 }

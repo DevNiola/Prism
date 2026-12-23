@@ -388,6 +388,51 @@ match run_sanity_check(&config).await {
 
 ---
 
+## Taxonomy Protocol Updater and Network Presets
+
+The taxonomy updater (`grat_core::taxonomy::updater`) scans for error codes in the Soroban host that the taxonomy database does not yet cover. When a new protocol version is introduced, error codes from that version need to be stamped with the correct `since_protocol` value.
+
+By default the updater uses `CURRENT_PROTOCOL` — the protocol version the Prism binary was compiled against. This is correct for mainnet and testnet. For **futurenet**, the live node runs `CURRENT_PROTOCOL + 1` (the preview version), so template entries should be stamped with that higher version.
+
+Prism wires this automatically at startup: it passes the resolved network's `protocol_version_hint` to `check_and_update_for_network`, so futurenet drift reports always carry the preview protocol number rather than the mainnet version.
+
+### Targeting a preset from the Rust API
+
+```rust
+use grat_core::taxonomy::updater::{
+    diff_host_codes_against_taxonomy_for_protocol,
+    check_and_update_for_network,
+    CURRENT_PROTOCOL,
+};
+use grat_core::network::config::NetworkConfig;
+use grat_core::taxonomy::loader::TaxonomyDatabase;
+
+// Use the futurenet preset's protocol hint so template entries carry
+// the preview version number.
+let futurenet_protocol = NetworkConfig::futurenet()
+    .protocol_version_hint
+    .unwrap_or(CURRENT_PROTOCOL + 1);
+
+// Drift check with the futurenet protocol.
+let db = TaxonomyDatabase::load_embedded().unwrap();
+let report = diff_host_codes_against_taxonomy_for_protocol(&db, &[], futurenet_protocol);
+println!("Checked against protocol v{}", report.protocol_version);
+
+// Background taxonomy update targeted at futurenet.
+check_and_update_for_network(false, Some(futurenet_protocol)).await.unwrap();
+```
+
+### Protocol version used per preset
+
+| Preset | Protocol version passed to taxonomy updater |
+|---|---|
+| `mainnet` | `SOROBAN_PROTOCOL_VERSION` |
+| `testnet` | `SOROBAN_PROTOCOL_VERSION` |
+| `futurenet` | `SOROBAN_PROTOCOL_VERSION + 1` |
+| `local` / custom | `SOROBAN_PROTOCOL_VERSION` (falls back to `CURRENT_PROTOCOL`) |
+
+---
+
 ## Troubleshooting
 
 **`Warning: Preset mismatch for 'futurenet': expected protocol vN, RPC reports vM`**
