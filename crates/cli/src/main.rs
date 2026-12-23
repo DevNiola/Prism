@@ -149,6 +149,30 @@ async fn main() -> anyhow::Result<()> {
     }
     network.no_cache = cli.no_cache;
 
+    // Run a non-blocking preset sanity check for built-in networks.  The check
+    // probes the RPC endpoint and compares the live protocol version against the
+    // preset's hint.  Mismatches are printed to stderr so the user sees them
+    // regardless of --output format.  The check is skipped for custom networks
+    // (no hint) and when the node is unreachable (non-fatal).
+    if !cli.offline {
+        let check_network = network.clone();
+        tokio::spawn(async move {
+            let outcome = grat_core::network::config::run_sanity_check(&check_network).await;
+            let key = check_network.network.as_key();
+            match &outcome {
+                grat_core::network::SanityCheckOutcome::Mismatch { .. } => {
+                    eprintln!("Warning: {}", outcome.describe(key));
+                }
+                grat_core::network::SanityCheckOutcome::Ok { .. } => {
+                    tracing::debug!("{}", outcome.describe(key));
+                }
+                grat_core::network::SanityCheckOutcome::Skipped { .. } => {
+                    tracing::debug!("{}", outcome.describe(key));
+                }
+            }
+        });
+    }
+
     tracing::debug!(
         resolved_network = ?network.network,
         rpc_url = %network.rpc_url,

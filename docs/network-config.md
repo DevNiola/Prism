@@ -30,6 +30,10 @@ pub struct NetworkConfig {
 
     /// When true, every request bypasses the local disk cache.
     pub no_cache: bool,
+
+    /// Expected Soroban protocol version for this preset.
+    /// Populated automatically for built-in networks; absent for custom ones.
+    pub protocol_version_hint: Option<u32>,
 }
 ```
 
@@ -42,6 +46,7 @@ pub struct NetworkConfig {
 | `api_key` | `Option<String>` | `None` | Bearer token for private RPC nodes |
 | `request_timeout_secs` | `u64` | `30` | Request timeout in seconds |
 | `no_cache` | `bool` | `false` | Bypass local cache when `true` |
+| `protocol_version_hint` | `Option<u32>` | Preset-specific | Expected protocol version; drives startup sanity check |
 
 ---
 
@@ -182,6 +187,9 @@ rpc_url = "https://rpc-futurenet.stellar.org"
 network_passphrase = "Test SDF Future Network ; October 2022"
 archive_urls = ["https://history-futurenet.stellar.org"]
 request_timeout_secs = 30
+# Optional: override the compiled protocol version hint.
+# Set this if the futurenet has rolled a new version ahead of a Prism release.
+# protocol_version_hint = 23
 ```
 
 ---
@@ -315,7 +323,75 @@ The probe sends a `getHealth` JSON-RPC call to the configured `rpc_url` and retu
 
 ---
 
+## Preset Sanity Checks
+
+Every built-in preset (mainnet, testnet, futurenet) carries a **protocol version hint** — a `u32` derived from the `SOROBAN_PROTOCOL_VERSION` constant compiled into the Prism binary. When Prism starts (unless `--offline` is set), it spawns a background task that probes the preset's RPC endpoint with `getLatestLedger` and compares the live `protocolVersion` field against the hint.
+
+| Preset | Protocol version hint |
+|---|---|
+| `mainnet` | `SOROBAN_PROTOCOL_VERSION` (the version Prism was compiled against) |
+| `testnet` | `SOROBAN_PROTOCOL_VERSION` (testnet tracks the same release as mainnet) |
+| `futurenet` | `SOROBAN_PROTOCOL_VERSION + 1` (futurenet previews the next version) |
+| `local` / custom | none (check is skipped) |
+
+### Mismatch behaviour
+
+If the live RPC reports a different protocol version than the hint, Prism prints a warning to stderr:
+
+```
+Warning: Preset mismatch for 'futurenet': expected protocol v22, RPC reports v23.
+         The preset may be outdated or you may be pointing at the wrong network.
+```
+
+This is a **non-fatal warning** — Prism continues normally. The check is designed to catch cases where:
+
+- The futurenet has rolled a new protocol version that the current Prism binary does not yet decode natively.
+- A config override or `--rpc-url` flag has pointed the named preset at the wrong network.
+- SDF has updated the public RPC endpoint's protocol while the Prism release is pending.
+
+The check is always skipped for custom networks (no hint) and when the RPC endpoint is unreachable (the probe uses a 5-second timeout so it never blocks startup).
+
+### Overriding the hint in config
+
+You can set a custom `protocol_version_hint` in `~/.grat/config.toml` to silence a mismatch or pin a custom network to a specific version:
+
+```toml
+[[networks]]
+network = "futurenet"
+rpc_url = "https://rpc-futurenet.stellar.org"
+network_passphrase = "Test SDF Future Network ; October 2022"
+archive_urls = ["https://history-futurenet.stellar.org"]
+protocol_version_hint = 23   # override the compiled default
+```
+
+Set `protocol_version_hint` to the version your futurenet node currently runs.
+Leave the field absent (or omit the whole `[[networks]]` entry) to use the compiled default.
+
+### Rust API
+
+```rust
+use grat_core::network::config::{NetworkConfig, run_sanity_check, SanityCheckOutcome};
+
+let config = NetworkConfig::futurenet();
+match run_sanity_check(&config).await {
+    SanityCheckOutcome::Ok { protocol_version } => {
+        println!("futurenet OK: protocol v{protocol_version}");
+    }
+    SanityCheckOutcome::Mismatch { expected, actual } => {
+        eprintln!("futurenet mismatch: expected v{expected}, got v{actual}");
+    }
+    SanityCheckOutcome::Skipped { reason } => {
+        println!("check skipped: {reason}");
+    }
+}
+```
+
+---
+
 ## Troubleshooting
+
+**`Warning: Preset mismatch for 'futurenet': expected protocol vN, RPC reports vM`**
+Prism's compiled protocol version hint for the futurenet preset does not match what the live RPC reports. This is expected when SDF rolls a new protocol on futurenet ahead of a Prism release. Prism continues normally. To silence the warning, add a `protocol_version_hint = M` override to your `~/.grat/config.toml` futurenet entry (see [Preset Sanity Checks](#preset-sanity-checks)), or upgrade to a newer Prism build.
 
 **`error: network selector cannot be empty`**
 You passed an empty string to `--network`. Specify a valid network name or URL.
