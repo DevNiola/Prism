@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import type { SessionStore, TraceSnapshot } from "../session-store";
 import { checkReplayBudget } from "../budget";
 import { defaultRateLimiter } from "../middleware/rate-limiter";
+import { sessionAuthMiddleware, signSessionToken } from "../middleware/auth";
 
 // ---------------------------------------------------------------------------
 // Request / response schemas
