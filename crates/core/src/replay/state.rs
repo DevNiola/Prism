@@ -96,7 +96,7 @@ pub async fn reconstruct_state(tx_hash: &str, network: &NetworkConfig) -> GratRe
         reconstruct_hot_path(tx_ledger, protocol_version, &tx_data, &rpc, network).await
     } else {
         tracing::info!("Using cold path (archive) for ledger {tx_ledger} (age: {age} ledgers)");
-        reconstruct_cold_path(tx_ledger, network).await
+        reconstruct_cold_path(tx_hash, &tx_data, tx_ledger, network).await
     }
 }
 
@@ -300,16 +300,348 @@ async fn reconstruct_hot_path(
     })
 }
 
+/// Reconstruct ledger state for a transaction that is beyond the RPC retention
+/// window by fetching from Stellar history archives.
+///
+/// # Design
+///
+/// 1. **Envelope** – taken from the RPC `getTransaction` response when present;
+///    otherwise located in the checkpoint's `transactions` file by scanning all
+///    envelopes and matching by SHA-256 hash.
+/// 2. **Ledger entries** – fetched from the checkpoint bucket file for the
+///    transaction's ledger via [`ArchiveClient::scan_buckets_for_keys`].
+/// 3. **Config settings** (CPU/mem cost params, state-archival settings) –
+///    also fetched from the same checkpoint bucket.
+/// 4. **Protocol version / timestamp** – derived from the checkpoint ledger
+///    header; falls back to sensible defaults if the ledger file is missing.
+///
+/// # Memory
+///
+/// Only the bucket entries that match the transaction's footprint are retained
+/// in memory; all other bucket entries are discarded as soon as they are read.
+/// The footprint key count is bounded by the network's per-transaction footprint
+/// limits (currently ≤ 128 read-only + 64 read-write keys), so the total
+/// allocation is proportional to the footprint size, not the full bucket.
+#[allow(clippy::too_many_lines)]
 async fn reconstruct_cold_path(
+    tx_hash: &str,
+    tx_data: &crate::rpc::client::GetTransactionResponse,
     ledger_sequence: u32,
-    _network: &NetworkConfig,
+    network: &NetworkConfig,
 ) -> GratResult<LedgerState> {
-    Err(GratError::ReplayError(format!(
-        "Cold-path (archived) ledger reconstruction for ledger {ledger_sequence} is not yet \
-         implemented — only transactions within the last {HOT_PATH_THRESHOLD} ledgers can be \
-         replayed"
-    )))
+    if network.archive_urls.is_empty() {
+        return Err(GratError::ReplayError(format!(
+            "No archive URLs are configured for network '{}'; cold-path replay of ledger \
+             {ledger_sequence} requires at least one history archive",
+            network.network
+        )));
+    }
+
+    let archive = crate::archive::ArchiveClient::new(network)?;
+
+    // --- Step 1: Obtain the transaction envelope. ---
+    //
+    // The RPC `getTransaction` response may still carry the envelope XDR even
+    // for ledgers beyond the state retention window, because the transaction
+    // history is indexed separately.  When it does, use it directly to avoid
+    // an extra archive round-trip.  When it doesn't, scan the checkpoint's
+    // transaction history file by computing SHA-256(envelope XDR) for each
+    // candidate and comparing against the requested hash.
+
+    let envelope_bytes = if let Some(xdr_b64) = &tx_data.envelope_xdr {
+        STANDARD
+            .decode(xdr_b64)
+            .map_err(|e| GratError::XdrDecodingFailed {
+                type_name: "TransactionEnvelope",
+                reason: format!("invalid base64 from getTransaction: {e}"),
+            })?
+    } else {
+        let hash_bytes = hex::decode(tx_hash).map_err(|e| {
+            GratError::ReplayError(format!("invalid transaction hash '{tx_hash}': {e}"))
+        })?;
+        if hash_bytes.len() != 32 {
+            return Err(GratError::ReplayError(format!(
+                "transaction hash must be 32 bytes, got {}",
+                hash_bytes.len()
+            )));
+        }
+        let hash_arr: [u8; 32] = hash_bytes.try_into().unwrap();
+        let archived = archive
+            .find_transaction(&hash_arr, ledger_sequence)
+            .await
+            .map_err(|e| match e {
+                GratError::ArchiveError(
+                    crate::error::ArchiveErrorKind::FetchFailed { .. },
+                ) => GratError::ArchiveError(
+                    crate::error::ArchiveErrorKind::LedgerPruned {
+                        ledger_sequence,
+                        oldest_available: None,
+                    },
+                ),
+                other => other,
+            })?;
+        archived.envelope_xdr
+    };
+
+    let envelope =
+        TransactionEnvelope::from_xdr(&envelope_bytes, Limits::none()).map_err(|e| {
+            GratError::XdrDecodingFailed {
+                type_name: "TransactionEnvelope",
+                reason: e.to_string(),
+            }
+        })?;
+
+    let tx = extract_transaction(&envelope)?;
+    let invoke_op = extract_invoke_host_function_op(tx)?;
+
+    let soroban_data = match &tx.ext {
+        TransactionExt::V1(data) => data,
+        TransactionExt::V0 => {
+            return Err(GratError::ReplayError(
+                "Transaction has no Soroban resource data attached".to_string(),
+            ))
+        }
+    };
+
+    let read_only_keys = encode_keys(soroban_data.resources.footprint.read_only.iter())?;
+    let read_write_keys = encode_keys(soroban_data.resources.footprint.read_write.iter())?;
+
+    // --- Step 2: Decode all footprint keys so they can be passed to the bucket scanner. ---
+
+    let all_footprint_key_b64s: Vec<String> = read_only_keys
+        .iter()
+        .chain(read_write_keys.iter())
+        .cloned()
+        .collect();
+
+    let mut footprint_ledger_keys: Vec<LedgerKey> = Vec::with_capacity(all_footprint_key_b64s.len());
+    for key_b64 in &all_footprint_key_b64s {
+        let key_bytes = STANDARD
+            .decode(key_b64)
+            .map_err(|e| GratError::XdrDecodingFailed {
+                type_name: "LedgerKey",
+                reason: format!("invalid base64: {e}"),
+            })?;
+        let key = LedgerKey::from_xdr(&key_bytes, Limits::none()).map_err(|e| {
+            GratError::XdrDecodingFailed {
+                type_name: "LedgerKey",
+                reason: e.to_string(),
+            }
+        })?;
+        footprint_ledger_keys.push(key);
+    }
+
+    // Also fetch the three config settings we need.
+    let cpu_cost_key = config_setting_key(ConfigSettingId::ContractCostParamsCpuInstructions);
+    let mem_cost_key = config_setting_key(ConfigSettingId::ContractCostParamsMemoryBytes);
+    let archival_key = config_setting_key(ConfigSettingId::StateArchival);
+    let cpu_cost_key_b64 = encode_key(&cpu_cost_key)?;
+    let mem_cost_key_b64 = encode_key(&mem_cost_key)?;
+    let archival_key_b64 = encode_key(&archival_key)?;
+
+    let mut all_keys_to_fetch = vec![
+        cpu_cost_key.clone(),
+        mem_cost_key.clone(),
+        archival_key.clone(),
+    ];
+    all_keys_to_fetch.extend(footprint_ledger_keys.iter().cloned());
+
+    // --- Step 3: Scan the checkpoint bucket for all required keys. ---
+
+    let checkpoint_seq = crate::archive::get_checkpoint_seq(ledger_sequence);
+    let bucket_entries = archive
+        .scan_buckets_for_keys(checkpoint_seq, &all_keys_to_fetch)
+        .await
+        .map_err(|e| match e {
+            GratError::ArchiveError(crate::error::ArchiveErrorKind::FetchFailed { .. }) => {
+                GratError::ArchiveError(crate::error::ArchiveErrorKind::LedgerPruned {
+                    ledger_sequence,
+                    oldest_available: None,
+                })
+            }
+            other => other,
+        })?;
+
+    // --- Step 4: Extract config settings from bucket results. ---
+
+    let cpu_cost_params = extract_cpu_cost_params(&bucket_entries, &cpu_cost_key_b64)?;
+    let mem_cost_params = extract_mem_cost_params(&bucket_entries, &mem_cost_key_b64)?;
+    let archival_settings = extract_archival_settings(&bucket_entries, &archival_key_b64)?;
+
+    // Footprint entries only — exclude config keys.
+    let config_key_set: std::collections::HashSet<&str> = [
+        cpu_cost_key_b64.as_str(),
+        mem_cost_key_b64.as_str(),
+        archival_key_b64.as_str(),
+    ]
+    .iter()
+    .copied()
+    .collect();
+
+    let entries: HashMap<String, Vec<u8>> = bucket_entries
+        .into_iter()
+        .filter(|(k, _)| !config_key_set.contains(k.as_str()))
+        .collect();
+
+    // TTL entries are not stored in the classic bucket list.  Assign the
+    // checkpoint sequence as a conservative TTL ceiling for every footprint key
+    // so the sandbox never considers an entry expired during replay.
+    let ttl_by_key: HashMap<String, u32> = all_footprint_key_b64s
+        .iter()
+        .map(|k| (k.clone(), checkpoint_seq))
+        .collect();
+
+    // --- Step 5: Derive protocol version and timestamp from the ledger header. ---
+    //
+    // Falls back to reasonable defaults if the checkpoint ledger file is
+    // unavailable, logging a warning.  A protocol_version of 0 causes
+    // soroban-env-host to use the latest version it was compiled against,
+    // which is acceptable for replay purposes.
+
+    let ledger_header_result = archive.get_ledger_header(ledger_sequence).await;
+    let (protocol_version, timestamp) = match ledger_header_result {
+        Ok(header) => (header.ledger_version, header.scp_value.close_time.0),
+        Err(e) => {
+            tracing::warn!(
+                ledger_sequence,
+                error = %e,
+                "Could not fetch ledger header from archive; using defaults for protocol_version \
+                 and timestamp"
+            );
+            (0, 0)
+        }
+    };
+
+    // --- Step 6: Assemble the LedgerState. ---
+
+    let source_account = muxed_account_to_account_id(&tx.source_account);
+    let host_function_xdr = encode_xdr(&invoke_op.host_function, "HostFunction")?;
+    let resources_xdr = encode_xdr(&soroban_data.resources, "SorobanResources")?;
+    let source_account_xdr = encode_xdr(&source_account, "AccountId")?;
+    let auth_entries_xdr = invoke_op
+        .auth
+        .iter()
+        .map(|a| encode_xdr(a, "SorobanAuthorizationEntry"))
+        .collect::<GratResult<Vec<_>>>()?;
+
+    let network_id: [u8; 32] = Sha256::digest(network.network_passphrase.as_bytes()).into();
+
+    Ok(LedgerState {
+        ledger_sequence,
+        entries,
+        reconstruction_path: ReconstructionPath::ColdPath,
+        invocation: InvocationInput {
+            host_function_xdr,
+            resources_xdr,
+            source_account_xdr,
+            auth_entries_xdr,
+            read_only_keys,
+            read_write_keys,
+            ttl_by_key,
+            cpu_cost_params,
+            mem_cost_params,
+            network_id,
+            protocol_version,
+            timestamp,
+            base_reserve: BASE_RESERVE_STROOPS,
+            min_temp_entry_ttl: archival_settings.min_temporary_ttl,
+            min_persistent_entry_ttl: archival_settings.min_persistent_ttl,
+            max_entry_ttl: archival_settings.max_entry_ttl,
+            cpu_instructions_limit: u64::from(soroban_data.resources.instructions),
+        },
+    })
 }
+
+// ---------------------------------------------------------------------------
+// Config extraction helpers (cold path)
+// ---------------------------------------------------------------------------
+
+fn extract_cpu_cost_params(
+    entries: &HashMap<String, Vec<u8>>,
+    key_b64: &str,
+) -> GratResult<ContractCostParams> {
+    let bytes = entries.get(key_b64).ok_or_else(|| {
+        GratError::ReplayError(
+            "CPU cost parameters not found in archive buckets — cannot build an execution budget"
+                .to_string(),
+        )
+    })?;
+    let ledger_entry = LedgerEntry::from_xdr(bytes, Limits::none()).map_err(|e| {
+        GratError::XdrDecodingFailed {
+            type_name: "LedgerEntry",
+            reason: e.to_string(),
+        }
+    })?;
+    if let LedgerEntryData::ConfigSetting(
+        ConfigSettingEntry::ContractCostParamsCpuInstructions(p),
+    ) = ledger_entry.data
+    {
+        Ok(p)
+    } else {
+        Err(GratError::ReplayError(
+            "LedgerEntry for CPU cost key is not ContractCostParamsCpuInstructions".to_string(),
+        ))
+    }
+}
+
+fn extract_mem_cost_params(
+    entries: &HashMap<String, Vec<u8>>,
+    key_b64: &str,
+) -> GratResult<ContractCostParams> {
+    let bytes = entries.get(key_b64).ok_or_else(|| {
+        GratError::ReplayError(
+            "Memory cost parameters not found in archive buckets — cannot build an execution \
+             budget"
+                .to_string(),
+        )
+    })?;
+    let ledger_entry = LedgerEntry::from_xdr(bytes, Limits::none()).map_err(|e| {
+        GratError::XdrDecodingFailed {
+            type_name: "LedgerEntry",
+            reason: e.to_string(),
+        }
+    })?;
+    if let LedgerEntryData::ConfigSetting(ConfigSettingEntry::ContractCostParamsMemoryBytes(p)) =
+        ledger_entry.data
+    {
+        Ok(p)
+    } else {
+        Err(GratError::ReplayError(
+            "LedgerEntry for mem cost key is not ContractCostParamsMemoryBytes".to_string(),
+        ))
+    }
+}
+
+fn extract_archival_settings(
+    entries: &HashMap<String, Vec<u8>>,
+    key_b64: &str,
+) -> GratResult<StateArchivalSettings> {
+    let bytes = entries.get(key_b64).ok_or_else(|| {
+        GratError::ReplayError(
+            "State-archival settings not found in archive buckets — cannot determine entry TTLs"
+                .to_string(),
+        )
+    })?;
+    let ledger_entry = LedgerEntry::from_xdr(bytes, Limits::none()).map_err(|e| {
+        GratError::XdrDecodingFailed {
+            type_name: "LedgerEntry",
+            reason: e.to_string(),
+        }
+    })?;
+    if let LedgerEntryData::ConfigSetting(ConfigSettingEntry::StateArchival(s)) =
+        ledger_entry.data
+    {
+        Ok(s)
+    } else {
+        Err(GratError::ReplayError(
+            "LedgerEntry for archival key is not StateArchival".to_string(),
+        ))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Shared helpers (used by both hot and cold paths)
+// ---------------------------------------------------------------------------
 
 fn extract_transaction(envelope: &TransactionEnvelope) -> GratResult<&Transaction> {
     match envelope {
