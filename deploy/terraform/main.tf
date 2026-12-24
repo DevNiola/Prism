@@ -78,18 +78,18 @@ resource "aws_ecs_cluster" "this" {
 module "server" {
   source = "./modules/ecs-service"
 
-  name                 = "${var.name}-server"
-  cluster_arn          = aws_ecs_cluster.this.arn
-  image                = var.server_image
-  container_port       = 3001
-  cpu                  = var.server_cpu
-  memory               = var.server_memory
-  subnet_ids           = module.network.private_subnet_ids
-  security_group_ids   = [aws_security_group.server.id]
-  target_group_arn     = module.load_balancer.server_target_group_arn
+  name               = "${var.name}-server"
+  cluster_arn        = aws_ecs_cluster.this.arn
+  image              = var.server_image
+  container_port     = 3001
+  cpu                = var.server_cpu
+  memory             = var.server_memory
+  subnet_ids         = module.network.private_subnet_ids
+  security_group_ids = [aws_security_group.server.id]
+  target_group_arn   = module.load_balancer.server_target_group_arn
   environment_variables = {
-    PORT      = "3001"
-    REDIS_URL = "rediss://:${var.redis_auth_token}@${module.redis.primary_endpoint}:6379"
+    PORT       = "3001"
+    REDIS_URL  = "rediss://:${var.redis_auth_token}@${module.redis.primary_endpoint}:6379"
     AI_API_KEY = var.ai_api_key
   }
 }
@@ -97,14 +97,14 @@ module "server" {
 module "web" {
   source = "./modules/ecs-service"
 
-  name                 = "${var.name}-web"
-  cluster_arn          = aws_ecs_cluster.this.arn
-  image                = var.web_image
-  container_port       = 3000
-  cpu                  = var.web_cpu
-  memory               = var.web_memory
-  subnet_ids           = module.network.private_subnet_ids
-  security_group_ids   = [aws_security_group.web.id]
-  target_group_arn     = module.load_balancer.web_target_group_arn
+  name               = "${var.name}-web"
+  cluster_arn        = aws_ecs_cluster.this.arn
+  image              = var.web_image
+  container_port     = 3000
+  cpu                = var.web_cpu
+  memory             = var.web_memory
+  subnet_ids         = module.network.private_subnet_ids
+  security_group_ids = [aws_security_group.web.id]
+  target_group_arn   = module.load_balancer.web_target_group_arn
   environment_variables = {}
 }

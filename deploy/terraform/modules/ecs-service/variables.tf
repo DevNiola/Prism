@@ -1,40 +1,50 @@
 variable "name" {
-  type = string
+  description = "Name prefix for all resources created by this module."
+  type        = string
 }
 
 variable "cluster_arn" {
-  type = string
+  description = "ARN of the ECS cluster to deploy the service into."
+  type        = string
 }
 
 variable "image" {
-  type = string
+  description = "Container image URI to run in the ECS task."
+  type        = string
 }
 
 variable "container_port" {
-  type = number
+  description = "Port the container listens on."
+  type        = number
 }
 
 variable "cpu" {
-  type = number
+  description = "CPU units allocated to the Fargate task."
+  type        = number
 }
 
 variable "memory" {
-  type = number
+  description = "Memory in MiB allocated to the Fargate task."
+  type        = number
 }
 
 variable "subnet_ids" {
-  type = list(string)
+  description = "List of subnet IDs in which to place the ECS service tasks."
+  type        = list(string)
 }
 
 variable "security_group_ids" {
-  type = list(string)
+  description = "List of security group IDs to attach to the ECS service tasks."
+  type        = list(string)
 }
 
 variable "target_group_arn" {
-  type = string
+  description = "ARN of the ALB target group to register service tasks with."
+  type        = string
 }
 
 variable "environment_variables" {
-  type      = map(string)
-  sensitive = true
+  description = "Map of environment variable names to values injected into the container."
+  type        = map(string)
+  sensitive   = true
 }
