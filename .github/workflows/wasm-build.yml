@@ -106,10 +106,27 @@ jobs:
           done
           diff -u packages/wasm-pkg-0.14.0.sha256 packages/wasm-pkg-0.15.0.sha256
           cp packages/wasm-pkg-0.15.0.sha256 wasm-sha256sums.txt
-      - name: Attach checksums to the release
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+      - name: Install Syft for CycloneDX SBOM generation
+        uses: anchore/sbom-action/download-syft@v0
+      - name: Package WASM artifact with CycloneDX SBOM and SHA-256 checksums
+        run: |
+          mkdir -p wasm-release-assets
+          tar -czf "wasm-release-assets/prism-wasm-${RELEASE_TAG}.tgz" -C packages/wasm-pkg-0.15.0 .
+          syft "dir:packages/wasm-pkg-0.15.0" -o "cyclonedx-json=wasm-release-assets/prism-wasm-${RELEASE_TAG}.tgz.cdx.json"
+          (
+            cd wasm-release-assets
+            sha256sum "prism-wasm-${RELEASE_TAG}.tgz" > "prism-wasm-${RELEASE_TAG}.tgz.sha256"
+            sha256sum "prism-wasm-${RELEASE_TAG}.tgz.cdx.json" > "prism-wasm-${RELEASE_TAG}.tgz.cdx.json.sha256"
+          )
+          cp wasm-sha256sums.txt wasm-release-assets/wasm-sha256sums.txt
+          bash scripts/verify-release-metadata.sh wasm-release-assets
+      - name: Attach WASM artifacts, SBOM, and checksums to the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$RELEASE_TAG" wasm-sha256sums.txt --repo "$GITHUB_REPOSITORY" --clobber
+        run: gh release upload "$RELEASE_TAG" wasm-release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
 
   publish:
     needs: verify
