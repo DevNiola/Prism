@@ -42,6 +42,56 @@ fn get_line_number(toml_content: &str, entry_id: &str, field_name: Option<&str>)
     Some(entry_idx + 1)
 }
 
+pub fn lint_entry(entry: &TaxonomyEntry) -> GratResult<()> {
+    if entry.id.trim().is_empty() {
+        return Err(GratError::TaxonomyError("entry id cannot be empty".to_string()));
+    }
+    if entry.name.trim().is_empty() {
+        return Err(GratError::TaxonomyError(format!("entry '{}' name cannot be empty", entry.id)));
+    }
+    if entry.summary.trim().len() < MIN_DESCRIPTION_LEN {
+        return Err(GratError::TaxonomyError(format!("entry '{}' summary is too short (must be at least {} characters)", entry.id, MIN_DESCRIPTION_LEN)));
+    }
+    if entry.detailed_explanation.trim().len() < MIN_DESCRIPTION_LEN {
+        return Err(GratError::TaxonomyError(format!("entry '{}' detailed_explanation is too short (must be at least {} characters)", entry.id, MIN_DESCRIPTION_LEN)));
+    }
+    const VALID_SEVERITIES: &[&str] = &["Error", "Warning", "Info", "Fatal"];
+    if !VALID_SEVERITIES.contains(&entry.severity.as_str()) {
+        return Err(GratError::TaxonomyError(format!("entry '{}' invalid severity '{}': must be one of {}", entry.id, entry.severity, VALID_SEVERITIES.join(", "))));
+    }
+    if let (Some(dp), Some(sp)) = (entry.deprecated_protocol, entry.since_protocol) {
+        if dp < sp {
+            return Err(GratError::TaxonomyError(format!("entry '{}' deprecated_protocol ({dp}) must be >= since_protocol ({sp})", entry.id)));
+        }
+    }
+    for cause in &entry.common_causes {
+        if cause.description.trim().len() < MIN_DESCRIPTION_LEN {
+            return Err(GratError::TaxonomyError(format!("entry '{}' common cause description is too short", entry.id)));
+        }
+    }
+    for fix in &entry.suggested_fixes {
+        if fix.description.trim().len() < MIN_DESCRIPTION_LEN {
+            return Err(GratError::TaxonomyError(format!("entry '{}' fix description is too short", entry.id)));
+        }
+    }
+    Ok(())
+}
+
+pub fn lint_entries(entries: &[TaxonomyEntry]) -> GratResult<()> {
+    let mut seen_ids = HashSet::new();
+    let mut seen_codes = HashSet::new();
+    for entry in entries {
+        if !seen_ids.insert(&entry.id) {
+            return Err(GratError::TaxonomyError(format!("duplicate entry id: {}", entry.id)));
+        }
+        if !seen_codes.insert((&entry.category, entry.code)) {
+            return Err(GratError::TaxonomyError(format!("duplicate error code {} in category {}", entry.code, entry.category)));
+        }
+        lint_entry(entry)?;
+    }
+    Ok(())
+}
+
 /// Lint all `*.toml` taxonomy files in `dir`.
 ///
 /// Under the strict build-time validation rules, this function will panic
@@ -247,6 +297,20 @@ pub fn lint_dir(dir: &Path) -> GratResult<()> {
         }
     }
 
+    // Globally unique id check — no two entries across all files may share the same id.
+    let mut seen_ids: HashMap<String, String> = HashMap::new();
+    for (file_name, content, entry) in &all_entries {
+        if let Some(prev_file) = seen_ids.get(&entry.id) {
+            let line_num = get_line_number(content, &entry.id, None).unwrap_or(1);
+            panic!(
+                "Taxonomy validation error in {} at line {}: duplicate id '{}' already defined in {}",
+                file_name, line_num, entry.id, prev_file
+            );
+        } else {
+            seen_ids.insert(entry.id.clone(), file_name.clone());
+        }
+    }
+
     // related_errors should reference existing ids
     let all_ids: HashSet<&str> = all_entries.iter().map(|(_, _, e)| e.id.as_str()).collect();
     for (file_name, content, entry) in &all_entries {
@@ -417,6 +481,44 @@ unknown_field = "oops"
         entry.since_protocol = Some(20);
         entry.deprecated_protocol = Some(15);
         write_taxonomy_file(dir.path(), "test.toml", vec![entry]);
+
+        let _ = lint_dir(dir.path());
+    }
+
+    #[test]
+    #[should_panic(expected = "duplicate id")]
+    fn duplicate_id_across_files_fails() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        // Two different files each declare an entry with the same id but
+        // different category and code — the global uniqueness check must reject this.
+        write_taxonomy_file(
+            dir.path(),
+            "file_a.toml",
+            vec![valid_entry("shared.duplicate.id", ErrorCategory::Budget, 100)],
+        );
+        write_taxonomy_file(
+            dir.path(),
+            "file_b.toml",
+            vec![valid_entry("shared.duplicate.id", ErrorCategory::Storage, 200)],
+        );
+
+        let _ = lint_dir(dir.path());
+    }
+
+    #[test]
+    #[should_panic(expected = "duplicate id")]
+    fn duplicate_id_within_same_file_fails() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        // Two entries in the same file sharing an id but with different category/code
+        // must also be caught by the global uniqueness check.
+        write_taxonomy_file(
+            dir.path(),
+            "test.toml",
+            vec![
+                valid_entry("test.same.id", ErrorCategory::Budget, 10),
+                valid_entry("test.same.id", ErrorCategory::Storage, 20),
+            ],
+        );
 
         let _ = lint_dir(dir.path());
     }

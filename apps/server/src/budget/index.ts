@@ -4,5 +4,15 @@ export {
   recordUsage,
   acquireConcurrency,
   releaseConcurrency,
+  checkReplayBudget,
+  budgetWarningEmitter,
+  assertBudgetAvailableForKey,
+  recordUsageForKey,
+  getKeyBudgetStatus,
+  hashApiKey,
 } from "./tracker";
-export { BudgetExceededError, ConcurrencyLimitError } from "./errors";
+export {
+  BudgetExceededError,
+  BudgetWarningError,
+  ConcurrencyLimitError,
+} from "./errors";
