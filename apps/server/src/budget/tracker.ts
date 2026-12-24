@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { config } from "../config";
 import { logger } from "../logger";
@@ -7,7 +8,8 @@ import {
   BudgetWarningError,
   ConcurrencyLimitError,
 } from "./errors";
-import type { BudgetStatus, SessionBudgetStatus, BudgetAlertEvent } from "../ai/types";
+import type { BudgetStatus } from "../ai/types";
+import { aiTokensUsedTotal, aiRequestsTotal } from "../metrics";
 
 // ---------------------------------------------------------------------------
 // Redis key constants
@@ -74,11 +76,13 @@ export async function assertBudgetAvailable(): Promise<void> {
 
   if (!status.allowed) {
     if (status.concurrent_active >= status.concurrent_limit) {
+      aiRequestsTotal.inc({ result: "budget_exceeded" });
       throw new ConcurrencyLimitError(
         status.concurrent_active,
         status.concurrent_limit,
       );
     }
+    aiRequestsTotal.inc({ result: "budget_exceeded" });
     throw new BudgetExceededError({
       hourlyRemaining: status.hourly_remaining,
       dailyRemaining: status.daily_remaining,
@@ -143,6 +147,9 @@ export async function recordUsage(tokensUsed: number): Promise<void> {
   if (dailyNew === tokensUsed) {
     await setExpiry(DAILY_KEY, secondsUntilMidnightUTC());
   }
+
+  aiTokensUsedTotal.inc(tokensUsed);
+  aiRequestsTotal.inc({ result: "success" });
 }
 
 // ---------------------------------------------------------------------------
@@ -245,145 +252,213 @@ export async function checkReplayBudget(
 }
 
 // ---------------------------------------------------------------------------
-// Session-scoped BudgetTracker
+// Per-API-key budget tracking
 // ---------------------------------------------------------------------------
 
-/** Default fractional thresholds (50 %, 75 %, 90 %). */
-const DEFAULT_THRESHOLDS: readonly number[] = [0.5, 0.75, 0.9];
+/**
+ * Returns the first 16 hex characters of the SHA-256 hash of the given API key.
+ * Used for safe logging and Redis key naming.
+ */
+export function hashApiKey(apiKey: string): string {
+  return createHash("sha256").update(apiKey).digest("hex").slice(0, 16);
+}
 
-interface SessionState {
-  consumed: number;
-  limit: number;
-  /** Set of thresholds (as the original fraction) that have already fired. */
-  firedThresholds: Set<number>;
+function perKeyHourlyRedisKey(hashedKey: string): string {
+  return `grat:budget:key:${hashedKey}:hourly`;
+}
+
+function perKeyDailyRedisKey(hashedKey: string): string {
+  return `grat:budget:key:${hashedKey}:daily`;
 }
 
 /**
- * Tracks cost consumption for individual sessions and emits `budget_alert`
- * events when consumption crosses configured thresholds.
- *
- * Usage:
- * ```ts
- * const tracker = new BudgetTracker({ limit: 1000, thresholds: [0.5, 0.75, 0.9] });
- * tracker.on("budget_alert", (evt: BudgetAlertEvent) => { ... });
- * tracker.record("session-1", 300);
- * ```
+ * Fire a webhook for a per-key budget event (warning or exceeded).
  */
-export class BudgetTracker extends EventEmitter {
-  private readonly thresholds: readonly number[];
-  private readonly defaultLimit: number;
-  private readonly sessions = new Map<string, SessionState>();
-
-  /**
-   * @param opts.thresholds  Fractional thresholds to watch, e.g. [0.5, 0.75, 0.9].
-   *                         Defaults to [0.5, 0.75, 0.9].
-   * @param opts.limit       Default per-session cost limit. Required when
-   *                         `record()` is called without an explicit limit.
-   */
-  constructor(opts: { thresholds?: number[]; limit: number }) {
-    super();
-    this.thresholds = [...(opts.thresholds ?? DEFAULT_THRESHOLDS)].sort(
-      (a, b) => a - b,
-    );
-    this.defaultLimit = opts.limit;
+async function emitPerKeyWebhook(
+  event: "per_key_budget_warning" | "per_key_budget_exceeded",
+  apiKeyHash: string,
+  bucket: "hourly" | "daily",
+  used: number,
+  limit: number,
+  resetAt: string,
+): Promise<void> {
+  if (!config.budget.alertWebhookUrl) {
+    return;
   }
-
-  /**
-   * Add `cost` to the running total for `sessionId` and fire any thresholds
-   * that are newly crossed.
-   *
-   * @param sessionId  Arbitrary session identifier (tx hash, user id, …).
-   * @param cost       Non-negative cost units to add.
-   * @param limit      Per-session limit. Falls back to the constructor default.
-   */
-  record(sessionId: string, cost: number, limit?: number): void {
-    if (cost < 0) {
-      throw new RangeError(`cost must be non-negative, got ${cost}`);
-    }
-
-    const resolvedLimit = limit ?? this.defaultLimit;
-
-    if (!this.sessions.has(sessionId)) {
-      this.sessions.set(sessionId, {
-        consumed: 0,
-        limit: resolvedLimit,
-        firedThresholds: new Set(),
+  const percent = (used / limit) * 100;
+  try {
+    const response = await fetch(config.budget.alertWebhookUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        event,
+        api_key_hash: apiKeyHash,
+        bucket,
+        used,
+        limit,
+        percent,
+        reset_at: resetAt,
+      }),
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (!response.ok) {
+      logger.warn(`Per-key budget webhook returned HTTP ${response.status}`, {
+        status: response.status,
+        event,
       });
     }
+  } catch (error) {
+    logger.warn("Per-key budget webhook delivery failed", {
+      error: String(error),
+      event,
+    });
+  }
+}
 
-    const state = this.sessions.get(sessionId)!;
-    state.consumed += cost;
+/**
+ * Returns the per-key budget status for a given API key.
+ */
+export async function getKeyBudgetStatus(apiKey: string): Promise<{
+  hourly_used: number;
+  daily_used: number;
+  hourly_remaining: number;
+  daily_remaining: number;
+  hourly_reset_at: string;
+  daily_reset_at: string;
+}> {
+  const hashedKey = hashApiKey(apiKey);
+  const [hourlyUsed, dailyUsed] = await Promise.all([
+    getNumber(perKeyHourlyRedisKey(hashedKey)),
+    getNumber(perKeyDailyRedisKey(hashedKey)),
+  ]);
 
-    for (const threshold of this.thresholds) {
-      if (state.firedThresholds.has(threshold)) {
-        continue; // already fired — deduplicate
-      }
+  const { perKeyHourlyTokenLimit, perKeyDailyTokenLimit } = config.budget;
 
-      if (state.consumed / state.limit >= threshold) {
-        state.firedThresholds.add(threshold);
+  return {
+    hourly_used: hourlyUsed,
+    daily_used: dailyUsed,
+    hourly_remaining: Math.max(0, perKeyHourlyTokenLimit - hourlyUsed),
+    daily_remaining: Math.max(0, perKeyDailyTokenLimit - dailyUsed),
+    hourly_reset_at: hourlyResetDate().toISOString(),
+    daily_reset_at: dailyResetDate().toISOString(),
+  };
+}
 
-        const percentage = parseFloat(
-          ((state.consumed / state.limit) * 100).toFixed(2),
-        );
+/**
+ * Pre-flight check: is a new AI request allowed for the given API key?
+ * Also enforces the global budget via `assertBudgetAvailable()`.
+ * Throws `BudgetExceededError` (with `retryAfterSeconds`) when a per-key limit is hit.
+ */
+export async function assertBudgetAvailableForKey(
+  apiKey: string,
+): Promise<void> {
+  // Global check first
+  await assertBudgetAvailable();
 
-        const event: BudgetAlertEvent = {
-          sessionId,
-          threshold,
-          consumed: state.consumed,
-          limit: state.limit,
-          percentage,
-        };
+  const hashedKey = hashApiKey(apiKey);
+  const [hourlyUsed, dailyUsed] = await Promise.all([
+    getNumber(perKeyHourlyRedisKey(hashedKey)),
+    getNumber(perKeyDailyRedisKey(hashedKey)),
+  ]);
 
-        logger.warn("Budget threshold crossed", {
-          sessionId,
-          threshold,
-          percentage,
-          consumed: state.consumed,
-          limit: state.limit,
-        });
+  const {
+    perKeyHourlyTokenLimit: hourlyLimit,
+    perKeyDailyTokenLimit: dailyLimit,
+  } = config.budget;
 
-        // Emit locally (for ws/trace-stream and in-process listeners)
-        budgetWarningEmitter.emit("budget_alert", event);
-        // Also emit on this instance so callers can scope their listener
-        this.emit("budget_alert", event);
-      }
-    }
+  if (hourlyUsed >= hourlyLimit) {
+    const retryAfterSeconds = secondsUntilNextHour();
+    throw new BudgetExceededError({
+      hourlyRemaining: 0,
+      dailyRemaining: Math.max(0, dailyLimit - dailyUsed),
+      resetAt: hourlyResetDate(),
+      retryAfterSeconds,
+    });
   }
 
-  /**
-   * Return the current consumption status for `sessionId`.
-   * Returns zeroed values for sessions that have not yet been recorded.
-   */
-  getSessionStatus(sessionId: string): SessionBudgetStatus {
-    const state = this.sessions.get(sessionId);
+  if (dailyUsed >= dailyLimit) {
+    const retryAfterSeconds = secondsUntilMidnightUTC();
+    throw new BudgetExceededError({
+      hourlyRemaining: Math.max(0, hourlyLimit - hourlyUsed),
+      dailyRemaining: 0,
+      resetAt: dailyResetDate(),
+      retryAfterSeconds,
+    });
+  }
+}
 
-    if (!state) {
-      return {
-        consumed: 0,
-        limit: this.defaultLimit,
-        percentage: 0,
-        activeAlerts: [],
-      };
-    }
+/**
+ * Record `tokensUsed` against the per-key hourly and daily counters.
+ * Emits webhook alerts when usage crosses the warning (80%) or limit (100%) threshold.
+ */
+export async function recordUsageForKey(
+  apiKey: string,
+  tokensUsed: number,
+): Promise<void> {
+  const hashedKey = hashApiKey(apiKey);
+  const hourlyKey = perKeyHourlyRedisKey(hashedKey);
+  const dailyKey = perKeyDailyRedisKey(hashedKey);
 
-    const percentage = parseFloat(
-      ((state.consumed / state.limit) * 100).toFixed(2),
+  const [hourlyNew, dailyNew] = await Promise.all([
+    incrBy(hourlyKey, tokensUsed),
+    incrBy(dailyKey, tokensUsed),
+  ]);
+
+  // Set expiry on first write so counters reset naturally.
+  if (hourlyNew === tokensUsed) {
+    await setExpiry(hourlyKey, secondsUntilNextHour());
+  }
+  if (dailyNew === tokensUsed) {
+    await setExpiry(dailyKey, secondsUntilMidnightUTC());
+  }
+
+  const {
+    perKeyHourlyTokenLimit: hourlyLimit,
+    perKeyDailyTokenLimit: dailyLimit,
+  } = config.budget;
+  const WARNING_THRESHOLD = 80;
+
+  // Check hourly bucket
+  const hourlyPercent = (hourlyNew / hourlyLimit) * 100;
+  if (hourlyNew >= hourlyLimit) {
+    await emitPerKeyWebhook(
+      "per_key_budget_exceeded",
+      hashedKey,
+      "hourly",
+      hourlyNew,
+      hourlyLimit,
+      hourlyResetDate().toISOString(),
     );
-
-    const activeAlerts = [...state.firedThresholds].map(
-      (t) => `${Math.round(t * 100)}%`,
+  } else if (hourlyPercent >= WARNING_THRESHOLD) {
+    await emitPerKeyWebhook(
+      "per_key_budget_warning",
+      hashedKey,
+      "hourly",
+      hourlyNew,
+      hourlyLimit,
+      hourlyResetDate().toISOString(),
     );
-
-    return { consumed: state.consumed, limit: state.limit, percentage, activeAlerts };
   }
 
-  /** Remove all state for `sessionId` (call after a session ends). */
-  clearSession(sessionId: string): void {
-    this.sessions.delete(sessionId);
-  }
-
-  /** Remove all tracked sessions. */
-  clearAll(): void {
-    this.sessions.clear();
+  // Check daily bucket
+  const dailyPercent = (dailyNew / dailyLimit) * 100;
+  if (dailyNew >= dailyLimit) {
+    await emitPerKeyWebhook(
+      "per_key_budget_exceeded",
+      hashedKey,
+      "daily",
+      dailyNew,
+      dailyLimit,
+      dailyResetDate().toISOString(),
+    );
+  } else if (dailyPercent >= WARNING_THRESHOLD) {
+    await emitPerKeyWebhook(
+      "per_key_budget_warning",
+      hashedKey,
+      "daily",
+      dailyNew,
+      dailyLimit,
+      dailyResetDate().toISOString(),
+    );
   }
 }

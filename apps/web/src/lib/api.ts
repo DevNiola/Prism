@@ -2,6 +2,17 @@ const API_BASE =
   process.env.NEXT_PUBLIC_API_URL ||
   (process.env.NODE_ENV === "development" ? "http://localhost:3001" : "");
 
+export interface BudgetThresholds {
+  cpu: number;
+  memory: number;
+}
+
+export async function getBudgetThresholds(signal: AbortSignal): Promise<BudgetThresholds> {
+  const response = await fetch(`${API_BASE}/api/budget-thresholds`, { signal });
+  if (!response.ok) throw new Error("Unable to load budget thresholds");
+  return response.json();
+}
+
 export async function requestReplay(txHash: string, network: string) {
   const res = await fetch(`${API_BASE}/v1/api/replay`, {
     method: "POST",
@@ -13,6 +24,7 @@ export async function requestReplay(txHash: string, network: string) {
 
 export async function getHealth() {
   const res = await fetch(`${API_BASE}/v1/health`);
+  if (!res.ok) throw new Error(`Health check failed (${res.status}).`);
   return res.json();
 }
 
@@ -66,6 +78,11 @@ export interface ResourceProfileResponse {
 }
 
 export interface StateDiffEntryResponse {
+  /**
+   * Canonical, human-readable ledger key string in the form
+   * `<kind>/<discriminating-fields>` (e.g. `contract_data/<contract-id>/<key-hex>`).
+   * Falls back to `raw/<base64>` for unrecognised key variants.
+   */
   key: string;
   before?: string;
   after?: string;

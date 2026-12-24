@@ -6,7 +6,10 @@ export {
   releaseConcurrency,
   checkReplayBudget,
   budgetWarningEmitter,
-  BudgetTracker,
+  assertBudgetAvailableForKey,
+  recordUsageForKey,
+  getKeyBudgetStatus,
+  hashApiKey,
 } from "./tracker";
 export {
   BudgetExceededError,
