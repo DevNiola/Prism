@@ -24,8 +24,9 @@ pub mod xdr;
 pub use decode::{
     scval_to_json, scval_to_json_with_contract_spec, scval_to_json_with_spec,
     walk_diagnostic_events, AddressCredential, AddressWithNonce, ArgumentDecoder, AuthChain,
-    AuthCredential, AuthFunctionKind, AuthInvocation, DecodedArgument, DecodedFunctionCall,
-    DiagnosticEventKind, DiagnosticEventWalker, EnumDecoder, FunctionCallDecoder, MultiOpDecoder,
+    AuthCredential, AuthFunctionKind, AuthInvocation, CrossOperationAnalyzer, DecodedArgument,
+    DecodedFunctionCall, DiagnosticEventKind, DiagnosticEventWalker, EnumDecoder,
+    FunctionCallDecoder, MultiOpDecoder, OperationOutcome, OperationStateContext,
     ReturnValueDecoder, StructDecodeReport, StructDecoder, StructuredDiagnosticEvent,
 };
 pub use error::{GratError, GratResult};
@@ -36,7 +37,7 @@ pub use types::address::Address;
 #[cfg(feature = "decode")]
 pub use types::config::NetworkConfig;
 #[cfg(feature = "decode")]
-pub use types::report::DiagnosticReport;
+pub use types::report::{CausalLink, DiagnosticReport};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

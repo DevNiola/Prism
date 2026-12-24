@@ -33,7 +33,10 @@ pub use auth::{
     AuthorizationType,
 };
 pub use auth_address_nonce::AddressWithNonce;
-pub use chain_analyzer::{analyze_call_chain, CallChain, ChainAnalyzer, ChainFrame, FrameRole};
+pub use chain_analyzer::{
+    analyze_call_chain, analyze_cross_operation_chains, CallChain, ChainAnalyzer, ChainFrame,
+    CrossOperationAnalyzer, FrameRole, OperationOutcome, OperationStateContext,
+};
 pub use deepest_error::{find_deepest_error, DeepestError, DeepestErrorFinder};
 pub use enum_decoder::EnumDecoder;
 pub use function_call_decoder::{DecodedArgument, DecodedFunctionCall, FunctionCallDecoder};

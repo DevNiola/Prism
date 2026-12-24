@@ -42,6 +42,9 @@ use serde::{Deserialize, Serialize};
 use stellar_strkey::Contract as StrkeyContract;
 use stellar_xdr::curr::{ContractEventBody, DiagnosticEvent, Hash, ScVal};
 
+use crate::types::report::CausalLink;
+use crate::xdr::diff::{OperationStateAccess, StorageModification};
+
 // ---------------------------------------------------------------------------
 // Public output types
 // ---------------------------------------------------------------------------
@@ -389,6 +392,228 @@ pub fn analyze_call_chain(events: &[DiagnosticEvent]) -> Option<CallChain> {
 }
 
 // ---------------------------------------------------------------------------
+// Cross-operation causal chains
+// ---------------------------------------------------------------------------
+
+/// Outcome of a single decoded operation of a multi-operation transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OperationOutcome {
+    /// Zero-based envelope operation index this outcome belongs to.
+    pub index: usize,
+
+    /// Whether the operation failed (it was attempted and did not succeed).
+    pub failed: bool,
+
+    /// The operation's XDR result code (e.g. `Trapped`, `Success`).
+    pub error_code: String,
+}
+
+/// State context for a single operation, consumed by
+/// [`CrossOperationAnalyzer`] to reconstruct cross-operation dependencies.
+#[derive(Debug, Clone)]
+pub struct OperationStateContext {
+    /// Zero-based envelope operation index this context belongs to.
+    pub index: usize,
+
+    /// Read/write footprint derived from the operation's ledger-entry changes.
+    pub access: OperationStateAccess,
+
+    /// Contracts that must authorize this operation (auth entries).
+    pub auth_contracts: Vec<String>,
+}
+
+impl Default for OperationStateContext {
+    fn default() -> Self {
+        Self {
+            index: 0,
+            access: OperationStateAccess::default(),
+            auth_contracts: Vec::new(),
+        }
+    }
+}
+
+/// Reconstructs causal chains that span the operations of a single
+/// multi-operation transaction.
+///
+/// [`ChainAnalyzer`] links frames *within* one operation's call stack; this
+/// analyzer links *operations* to each other. An operation that fails after
+/// touching a storage key (or ledger entry) that an earlier operation wrote is
+/// linked to that earlier operation, because the earlier write is part of the
+/// causal history of the later failure. Failures with no shared state stay
+/// independent, and single-operation transactions can never produce a link.
+pub struct CrossOperationAnalyzer;
+
+impl CrossOperationAnalyzer {
+    /// Create a new analyzer instance.
+    pub fn new() -> Self {
+        Self
+    }
+
+    /// Return every causal link between the operations described by
+    /// `outcomes` and `contexts`.
+    ///
+    /// Both slices are indexed by operation; entries may be sparse (their
+    /// `index` field is authoritative). Links are emitted ordered by the
+    /// failing operation, so a chain `op0 -> op1 -> op2` yields its edges in
+    /// causal order.
+    pub fn analyze(
+        &self,
+        outcomes: &[OperationOutcome],
+        contexts: &[OperationStateContext],
+    ) -> Vec<CausalLink> {
+        let mut links = Vec::new();
+
+        for outcome in outcomes.iter().filter(|outcome| outcome.failed) {
+            let Some(target) = context_for(contexts, outcome.index) else {
+                continue;
+            };
+
+            if let Some((from_op, storage_key)) =
+                self.storage_dependency(contexts, target.index, &target.access)
+            {
+                links.push(self.storage_link(contexts, outcome, from_op, storage_key));
+                continue;
+            }
+
+            if let Some((from_op, storage_key)) = self.auth_dependency(contexts, target) {
+                links.push(self.auth_link(contexts.len(), outcome, from_op, storage_key));
+            }
+        }
+
+        links
+    }
+
+    // -------------------------------------------------------------------
+    // Private helpers
+    // -------------------------------------------------------------------
+
+    /// Earliest earlier operation whose written key the failing operation
+    /// also read or wrote.
+    fn storage_dependency(
+        &self,
+        contexts: &[OperationStateContext],
+        failing_index: usize,
+        target: &OperationStateAccess,
+    ) -> Option<(usize, String)> {
+        for source in contexts
+            .iter()
+            .filter(|context| context.index < failing_index)
+        {
+            for key in &source.access.writes {
+                if target.reads.contains(key) || target.writes.contains(key) {
+                    return Some((source.index, key.clone()));
+                }
+            }
+        }
+        None
+    }
+
+    /// Earliest earlier operation that wrote storage owned by a contract which
+    /// must authorize the failing operation.
+    fn auth_dependency(
+        &self,
+        contexts: &[OperationStateContext],
+        target: &OperationStateContext,
+    ) -> Option<(usize, String)> {
+        for source in contexts
+            .iter()
+            .filter(|context| context.index < target.index)
+        {
+            for contract in &target.auth_contracts {
+                let prefix = format!("contract_data/{contract}/");
+                if let Some(key) = source
+                    .access
+                    .writes
+                    .iter()
+                    .find(|key| key.starts_with(&prefix))
+                {
+                    return Some((source.index, key.clone()));
+                }
+            }
+        }
+        None
+    }
+
+    fn storage_link(
+        &self,
+        contexts: &[OperationStateContext],
+        outcome: &OperationOutcome,
+        from_op: usize,
+        storage_key: String,
+    ) -> CausalLink {
+        let modification = context_for(contexts, from_op)
+            .and_then(|context| context.access.modifications.get(&storage_key))
+            .cloned();
+        let detail = modification
+            .as_ref()
+            .map(StorageModification::summary)
+            .map(|summary| format!(" ({summary})"))
+            .unwrap_or_default();
+        let total = contexts.len();
+
+        CausalLink {
+            from_op,
+            to_op: outcome.index,
+            storage_key: storage_key.clone(),
+            description: format!(
+                "Operation {}/{} wrote {}{}; operation {}/{} failed with error code {} after \
+                 touching the same storage key.",
+                from_op + 1,
+                total,
+                storage_key,
+                detail,
+                outcome.index + 1,
+                total,
+                outcome.error_code,
+            ),
+        }
+    }
+
+    fn auth_link(
+        &self,
+        total: usize,
+        outcome: &OperationOutcome,
+        from_op: usize,
+        storage_key: String,
+    ) -> CausalLink {
+        CausalLink {
+            from_op,
+            to_op: outcome.index,
+            storage_key: storage_key.clone(),
+            description: format!(
+                "Operation {}/{} modified authorization-relevant state {}; operation {}/{} \
+                 failed with error code {} when re-authorizing against it.",
+                from_op + 1,
+                total,
+                storage_key,
+                outcome.index + 1,
+                total,
+                outcome.error_code,
+            ),
+        }
+    }
+}
+
+impl Default for CrossOperationAnalyzer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn context_for(contexts: &[OperationStateContext], index: usize) -> Option<&OperationStateContext> {
+    contexts.iter().find(|context| context.index == index)
+}
+
+/// Analyze cross-operation dependencies with a default
+/// [`CrossOperationAnalyzer`]; see [`CrossOperationAnalyzer::analyze`].
+pub fn analyze_cross_operation_chains(
+    outcomes: &[OperationOutcome],
+    contexts: &[OperationStateContext],
+) -> Vec<CausalLink> {
+    CrossOperationAnalyzer::new().analyze(outcomes, contexts)
+}
+
+// ---------------------------------------------------------------------------
 
 // Unit tests
 // ---------------------------------------------------------------------------
@@ -712,5 +937,150 @@ mod tests {
         let a = ChainAnalyzer::new().analyze(&events);
         let b = ChainAnalyzer::new().analyze(&events);
         assert_eq!(a.is_some(), b.is_some());
+    }
+
+    // -----------------------------------------------------------------------
+    // Cross-operation causal chains
+    // -----------------------------------------------------------------------
+
+    fn access_with_writes(writes: &[&str], reads: &[&str]) -> OperationStateAccess {
+        let mut access = OperationStateAccess::default();
+        for key in writes {
+            access.writes.insert((*key).to_owned());
+        }
+        for key in reads {
+            access.reads.insert((*key).to_owned());
+        }
+        access
+    }
+
+    fn outcome(index: usize, failed: bool, error_code: &str) -> OperationOutcome {
+        OperationOutcome {
+            index,
+            failed,
+            error_code: error_code.to_owned(),
+        }
+    }
+
+    fn context(index: usize, access: OperationStateAccess) -> OperationStateContext {
+        OperationStateContext {
+            index,
+            access,
+            auth_contracts: Vec::new(),
+        }
+    }
+
+    const KEY_A: &str = "contract_data/CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/persistent[{\"symbol\":\"state\"}]";
+    const KEY_B: &str = "contract_data/CBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB/persistent[{\"symbol\":\"counter\"}]";
+
+    #[test]
+    fn two_op_storage_dependency_is_linked() {
+        let outcomes = [
+            outcome(0, false, "Success"),
+            outcome(1, true, "Trapped"),
+        ];
+        let contexts = [
+            context(0, access_with_writes(&[KEY_A], &[])),
+            context(1, access_with_writes(&[], &[KEY_A])),
+        ];
+
+        let links = CrossOperationAnalyzer::new().analyze(&outcomes, &contexts);
+
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].from_op, 0);
+        assert_eq!(links[0].to_op, 1);
+        assert_eq!(links[0].storage_key, KEY_A);
+        assert!(links[0].description.contains("Operation 1/2"));
+        assert!(links[0].description.contains("Operation 2/2"));
+        assert!(links[0].description.contains("Trapped"));
+        assert!(links[0].description.contains(KEY_A));
+    }
+
+    #[test]
+    fn three_op_chain_produces_two_links() {
+        let outcomes = [
+            outcome(0, false, "Success"),
+            outcome(1, true, "Trapped"),
+            outcome(2, true, "Trapped"),
+        ];
+        let contexts = [
+            context(0, access_with_writes(&[KEY_A], &[])),
+            context(1, access_with_writes(&[KEY_B], &[KEY_A])),
+            context(2, access_with_writes(&[], &[KEY_B])),
+        ];
+
+        let links = analyze_cross_operation_chains(&outcomes, &contexts);
+
+        assert_eq!(links.len(), 2);
+        assert_eq!(
+            (links[0].from_op, links[0].to_op, links[0].storage_key.clone()),
+            (0, 1, KEY_A.to_owned())
+        );
+        assert_eq!(
+            (links[1].from_op, links[1].to_op, links[1].storage_key.clone()),
+            (1, 2, KEY_B.to_owned())
+        );
+    }
+
+    #[test]
+    fn independent_failures_produce_no_links() {
+        let outcomes = [
+            outcome(0, true, "Trapped"),
+            outcome(1, true, "Malformed"),
+        ];
+        let contexts = [
+            context(0, access_with_writes(&[KEY_A], &[])),
+            context(1, access_with_writes(&[KEY_B], &[KEY_B])),
+        ];
+
+        let links = CrossOperationAnalyzer::new().analyze(&outcomes, &contexts);
+
+        assert!(links.is_empty());
+    }
+
+    #[test]
+    fn single_operation_never_produces_a_link() {
+        let outcomes = [outcome(0, true, "Trapped")];
+        let contexts = [context(0, access_with_writes(&[KEY_A], &[KEY_A]))];
+
+        let links = CrossOperationAnalyzer::new().analyze(&outcomes, &contexts);
+
+        assert!(links.is_empty());
+    }
+
+    #[test]
+    fn successful_operations_are_never_link_targets() {
+        let outcomes = [
+            outcome(0, false, "Success"),
+            outcome(1, false, "Success"),
+        ];
+        let contexts = [
+            context(0, access_with_writes(&[KEY_A], &[])),
+            context(1, access_with_writes(&[], &[KEY_A])),
+        ];
+
+        let links = CrossOperationAnalyzer::new().analyze(&outcomes, &contexts);
+
+        assert!(links.is_empty());
+    }
+
+    #[test]
+    fn auth_dependency_links_writer_to_failing_operation() {
+        let outcomes = [
+            outcome(0, false, "Success"),
+            outcome(1, true, "Trapped"),
+        ];
+        let mut contexts = vec![
+            context(0, access_with_writes(&[KEY_A], &[])),
+            context(1, access_with_writes(&[KEY_B], &[])),
+        ];
+        contexts[1].auth_contracts = vec!["CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned()];
+
+        let links = CrossOperationAnalyzer::new().analyze(&outcomes, &contexts);
+
+        assert_eq!(links.len(), 1);
+        assert_eq!((links[0].from_op, links[0].to_op), (0, 1));
+        assert_eq!(links[0].storage_key, KEY_A);
+        assert!(links[0].description.contains("authorization"));
     }
 }

@@ -2,8 +2,14 @@
 
 use crate::types::trace::{DiffChangeType, LedgerEntryDiff, StateDiff};
 use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Debug};
-use stellar_xdr::curr::{AccountEntry, Signer, Asset, ContractCodeEntry, ContractDataEntry, ScMap, ScVal, TrustLineEntry};
+use stellar_xdr::curr::{
+    AccountEntry, AccountId, Asset, ContractCodeEntry, ContractDataEntry, Hash, LedgerEntry,
+    LedgerEntryChange, LedgerEntryData, LedgerKey, PublicKey, ScAddress, ScMap, ScVal, Signer,
+    TrustLineEntry, Uint256,
+};
+use stellar_strkey::Contract as StrkeyContract;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountEntryDiff {
@@ -200,6 +206,288 @@ fn format_asset(asset: &stellar_xdr::curr::TrustLineAsset) -> String {
             format!("{code}:{}", a.issuer.to_string())
         }
         stellar_xdr::curr::TrustLineAsset::PoolShare(pool) => format!("pool_share:{}", hex::encode(&pool.0)),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Per-operation read/write sets, consumed by the cross-operation analyzer
+// ---------------------------------------------------------------------------
+
+/// Read/write footprint and modification summary of a single operation,
+/// derived from the ledger-entry changes that the operation's transaction
+/// meta records for it.
+///
+/// Keys are stable strings identifying a storage key or ledger entry (for
+/// example `contract_data/<strkey>/persistent[{"symbol":"state"}]`), so the
+/// footprints of two different operations can be intersected to find shared
+/// state.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OperationStateAccess {
+    /// Storage keys / ledger entries the operation read (pre-state snapshots).
+    pub reads: BTreeSet<String>,
+
+    /// Storage keys / ledger entries the operation created, updated or removed.
+    pub writes: BTreeSet<String>,
+
+    /// Per written key, the before/after values the operation produced.
+    pub modifications: BTreeMap<String, StorageModification>,
+}
+
+/// A single state modification performed by an operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StorageModification {
+    pub change_type: DiffChangeType,
+
+    pub before: Option<String>,
+
+    pub after: Option<String>,
+}
+
+impl StorageModification {
+    /// Human-readable rendering used in causal-chain descriptions.
+    pub fn summary(&self) -> String {
+        match (self.before.as_deref(), self.after.as_deref()) {
+            (Some(before), Some(after)) => format!("value {before} -> {after}"),
+            (None, Some(after)) => format!("created value {after}"),
+            (Some(before), None) => format!("removed value {before}"),
+            (None, None) => "modified the entry".to_owned(),
+        }
+    }
+}
+
+impl OperationStateAccess {
+    /// Derive the footprint of one operation from its ledger-entry changes.
+    ///
+    /// A `State` change records a read of the pre-state entry; `Created`,
+    /// `Updated` and `Removed` changes record writes. Updates are paired with
+    /// their preceding `State` snapshot so the modification carries both the
+    /// before and the after value.
+    pub fn from_changes(changes: &[LedgerEntryChange]) -> Self {
+        let mut access = Self::default();
+        let mut pre_state: BTreeMap<String, LedgerEntry> = BTreeMap::new();
+
+        for change in changes {
+            match change {
+                LedgerEntryChange::State(entry) => {
+                    let Some(key) = ledger_entry_storage_key(entry) else {
+                        continue;
+                    };
+                    access.reads.insert(key.clone());
+                    pre_state.insert(key.clone(), entry.clone());
+                    if let Some(value) = ledger_entry_value(entry) {
+                        access
+                            .modifications
+                            .entry(key)
+                            .or_insert_with(|| StorageModification {
+                                change_type: DiffChangeType::Unchanged,
+                                before: Some(value.clone()),
+                                after: Some(value),
+                            });
+                    }
+                }
+                LedgerEntryChange::Updated(entry) => {
+                    let Some(key) = ledger_entry_storage_key(entry) else {
+                        continue;
+                    };
+                    access.writes.insert(key.clone());
+                    let modification = match pre_state.get(&key) {
+                        Some(before_entry) => StorageModification {
+                            change_type: DiffChangeType::Updated,
+                            before: updated_entry_summary(before_entry, entry)
+                                .or_else(|| ledger_entry_value(before_entry)),
+                            after: ledger_entry_value(entry),
+                        },
+                        None => StorageModification {
+                            change_type: DiffChangeType::Updated,
+                            before: None,
+                            after: ledger_entry_value(entry),
+                        },
+                    };
+                    access.modifications.insert(key, modification);
+                }
+                LedgerEntryChange::Created(entry) => {
+                    let Some(key) = ledger_entry_storage_key(entry) else {
+                        continue;
+                    };
+                    access.writes.insert(key.clone());
+                    access.modifications.insert(
+                        key,
+                        StorageModification {
+                            change_type: DiffChangeType::Created,
+                            before: None,
+                            after: ledger_entry_value(entry),
+                        },
+                    );
+                }
+                LedgerEntryChange::Removed(removed_key) => {
+                    let key = ledger_key_storage_key(removed_key)
+                        .unwrap_or_else(|| fallback_key(removed_key));
+                    access.writes.insert(key.clone());
+                    access.modifications.insert(
+                        key,
+                        StorageModification {
+                            change_type: DiffChangeType::Deleted,
+                            before: pre_state.get(&key).and_then(ledger_entry_value),
+                            after: None,
+                        },
+                    );
+                }
+            }
+        }
+
+        access
+    }
+}
+
+/// Stable identifier for the storage key or ledger entry an entry occupies.
+pub fn ledger_entry_storage_key(entry: &LedgerEntry) -> Option<String> {
+    match &entry.data {
+        LedgerEntryData::ContractData(data) => Some(format!(
+            "contract_data/{}/{}[{}]",
+            contract_address_string(&data.contract),
+            durability_segment(&data.durability),
+            json_string(&data.key),
+        )),
+        LedgerEntryData::ContractCode(code) => {
+            Some(format!("contract_code/{}", hex::encode(code.hash.0)))
+        }
+        LedgerEntryData::Account(account) => Some(format!(
+            "account/{}",
+            account_address_string(&account.account_id)
+        )),
+        LedgerEntryData::Trustline(trust) => Some(format!(
+            "trustline/{}/{}",
+            account_address_string(&trust.account_id),
+            format_asset(&trust.asset)
+        )),
+        _ => None,
+    }
+}
+
+/// Stable identifier for the storage key or ledger entry a removed key names.
+pub fn ledger_key_storage_key(key: &LedgerKey) -> Option<String> {
+    match key {
+        LedgerKey::ContractData(data) => Some(format!(
+            "contract_data/{}/{}[{}]",
+            contract_address_string(&data.contract),
+            durability_segment(&data.durability),
+            json_string(&data.key),
+        )),
+        LedgerKey::ContractCode(code) => {
+            Some(format!("contract_code/{}", hex::encode(code.hash.0)))
+        }
+        LedgerKey::Account(account) => Some(format!("account/{}", account_address_string(account))),
+        _ => None,
+    }
+}
+
+fn durability_segment<D: Debug>(durability: &D) -> String {
+    format!("{durability:?}").to_ascii_lowercase()
+}
+
+fn contract_address_string(address: &ScAddress) -> String {
+    match address {
+        ScAddress::Contract(Hash(bytes)) => StrkeyContract(*bytes).to_string(),
+        ScAddress::Account(account) => account_address_string(account),
+    }
+}
+
+fn account_address_string(account: &AccountId) -> String {
+    match &account.0 {
+        PublicKey::PublicKeyTypeEd25519(Uint256(bytes)) => {
+            stellar_strkey::ed25519::PublicKey(*bytes).to_string()
+        }
+    }
+}
+
+fn fallback_key<T: Debug + Serialize>(value: &T) -> String {
+    json_string(value)
+}
+
+fn ledger_entry_value(entry: &LedgerEntry) -> Option<String> {
+    match &entry.data {
+        LedgerEntryData::ContractData(data) => Some(json_string(&data.val)),
+        LedgerEntryData::ContractCode(code) => Some(hex::encode(code.hash.0)),
+        LedgerEntryData::Trustline(trust) => Some(json_string(&trust.balance)),
+        LedgerEntryData::Account(account) => Some(json_string(&account.balance)),
+        _ => None,
+    }
+}
+
+fn updated_entry_summary(old: &LedgerEntry, new: &LedgerEntry) -> Option<String> {
+    let diff = diff_ledger_entries(old, new)?;
+    Some(
+        diff.entries
+            .iter()
+            .map(|entry| {
+                format!(
+                    "{}: {} -> {}",
+                    entry.key,
+                    entry.before.as_deref().unwrap_or("absent"),
+                    entry.after.as_deref().unwrap_or("absent")
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; "),
+    )
+}
+
+fn diff_ledger_entries(old: &LedgerEntry, new: &LedgerEntry) -> Option<StateDiff> {
+    match (&old.data, &new.data) {
+        (LedgerEntryData::ContractData(a), LedgerEntryData::ContractData(b)) => {
+            Some(diff_contract_data(a, b))
+        }
+        (LedgerEntryData::ContractCode(a), LedgerEntryData::ContractCode(b)) => {
+            Some(diff_contract_code_entry(a, b))
+        }
+        (LedgerEntryData::Trustline(a), LedgerEntryData::Trustline(b)) => {
+            Some(diff_trustline_entry(a, b))
+        }
+        (LedgerEntryData::Account(a), LedgerEntryData::Account(b)) => {
+            Some(account_diff_state(a, b))
+        }
+        _ => None,
+    }
+}
+
+fn account_diff_state(old: &AccountEntry, new: &AccountEntry) -> StateDiff {
+    let diff = diff_account_entry(old, new);
+    let mut entries = Vec::new();
+
+    if diff.balance_change != 0 {
+        entries.push(change_summary_entry("account.balance", diff.balance_change));
+    }
+    if diff.seq_num_change != 0 {
+        entries.push(change_summary_entry("account.seq_num", diff.seq_num_change));
+    }
+    if diff.num_sub_entries_change != 0 {
+        entries.push(change_summary_entry(
+            "account.num_sub_entries",
+            i64::from(diff.num_sub_entries_change),
+        ));
+    }
+    if !diff.added_signers.is_empty() || !diff.removed_signers.is_empty() {
+        entries.push(LedgerEntryDiff {
+            key: format!(
+                "account.signers(+{}/{})",
+                diff.added_signers.len(),
+                diff.removed_signers.len()
+            ),
+            before: None,
+            after: None,
+            change_type: DiffChangeType::Updated,
+        });
+    }
+
+    StateDiff { entries }
+}
+
+fn change_summary_entry(key: &str, change: i64) -> LedgerEntryDiff {
+    LedgerEntryDiff {
+        key: format!("{key}({change:+})"),
+        before: None,
+        after: None,
+        change_type: DiffChangeType::Updated,
     }
 }
 
@@ -622,5 +910,98 @@ use super::{diff_contract_code_entry, diff_contract_data, diff_trustline_entry};
         let entry = trustline(usdc_asset(), 100, 1000, 0);
 
         assert!(diff_trustline_entry(&entry, &entry).entries.is_empty());
+    }
+
+    // -------------------------------------------------------------------
+    // Per-operation read/write footprints
+    // -------------------------------------------------------------------
+
+    fn ledger_entry_from(entry: &ContractDataEntry) -> stellar_xdr::curr::LedgerEntry {
+        stellar_xdr::curr::LedgerEntry {
+            last_modified_ledger_seq: stellar_xdr::curr::Uint32(1),
+            data: stellar_xdr::curr::LedgerEntryData::ContractData(entry.clone()),
+            ext: stellar_xdr::curr::LedgerEntryExt::V0,
+        }
+    }
+
+    #[test]
+    fn operation_access_records_reads_writes_and_modifications() {
+        let old = contract_data(ScVal::U32(1));
+        let mut new = old.clone();
+        new.val = ScVal::U32(2);
+
+        let changes = vec![
+            stellar_xdr::curr::LedgerEntryChange::State(ledger_entry_from(&old)),
+            stellar_xdr::curr::LedgerEntryChange::Updated(ledger_entry_from(&new)),
+        ];
+
+        let access = OperationStateAccess::from_changes(&changes);
+
+        assert_eq!(access.reads.len(), 1);
+        assert_eq!(access.writes.len(), 1);
+        let key = access
+            .writes
+            .iter()
+            .next()
+            .cloned()
+            .expect("write key");
+        assert!(access.reads.contains(&key), "shared key: {key}");
+        assert!(key.starts_with("contract_data/"), "key: {key}");
+        assert!(key.contains("state"), "key: {key}");
+
+        let modification = access.modifications.get(&key).expect("modification");
+        assert_eq!(modification.before.as_deref(), Some(r#"{"u32":1}"#));
+        assert_eq!(modification.after.as_deref(), Some(r#"{"u32":2}"#));
+        assert!(matches!(
+            modification.change_type,
+            DiffChangeType::Updated
+        ));
+    }
+
+    #[test]
+    fn created_and_removed_changes_collapse_into_a_single_write_key() {
+        let entry = contract_data(ScVal::U32(7));
+        let removed_key = stellar_xdr::curr::LedgerKey::ContractData(
+            stellar_xdr::curr::LedgerKeyContractData {
+                contract: stellar_xdr::curr::ScAddress::Contract(Hash([0; 32])),
+                key: symbol("state"),
+                durability: ContractDataDurability::Persistent,
+            },
+        );
+
+        let changes = vec![
+            stellar_xdr::curr::LedgerEntryChange::Created(ledger_entry_from(&entry)),
+            stellar_xdr::curr::LedgerEntryChange::Removed(removed_key),
+        ];
+
+        let access = OperationStateAccess::from_changes(&changes);
+
+        assert_eq!(access.writes.len(), 1);
+        assert_eq!(access.modifications.len(), 1);
+        let modification = access
+            .modifications
+            .values()
+            .next()
+            .cloned()
+            .expect("modification");
+        assert!(matches!(modification.change_type, DiffChangeType::Deleted));
+        assert!(access.reads.is_empty());
+    }
+
+    #[test]
+    fn distinct_contracts_and_keys_produce_distinct_footprint_keys() {
+        let entry = contract_data(ScVal::U32(7));
+
+        let mut other = entry.clone();
+        other.contract =
+            stellar_xdr::curr::ScAddress::Contract(Hash([9; 32]));
+        other.key = symbol("other");
+
+        let access = OperationStateAccess::from_changes(&[
+            stellar_xdr::curr::LedgerEntryChange::Created(ledger_entry_from(&entry)),
+            stellar_xdr::curr::LedgerEntryChange::Created(ledger_entry_from(&other)),
+        ]);
+
+        assert_eq!(access.writes.len(), 2);
     }
 }

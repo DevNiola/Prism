@@ -98,6 +98,24 @@ pub struct ResourceSummary {
     pub write_bytes: u64,
 }
 
+/// One edge in a cross-operation causal chain.
+///
+/// A link is emitted when a state change performed by operation `from_op`
+/// (shared storage key, ledger entry modification, or auth-relevant write) is
+/// touched by the later operation `to_op`, and that later operation fails.
+/// `from_op`/`to_op` use the same zero-based operation index convention as
+/// [`DiagnosticReport::operation_index`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CausalLink {
+    pub from_op: usize,
+
+    pub to_op: usize,
+
+    pub storage_key: String,
+
+    pub description: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FailureAttribution {
     pub contract_address: String,
@@ -153,6 +171,13 @@ pub struct DiagnosticReport {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub operation_count: Option<usize>,
 
+    /// Cross-operation causal chain for multi-operation transactions.
+    ///
+    /// `None` (serialized as `null`) for single-operation transactions and for
+    /// multi-operation transactions whose failures share no state dependency.
+    #[serde(default)]
+    pub causal_chain: Option<Vec<CausalLink>>,
+
     pub learn_more: String,
 }
 
@@ -178,6 +203,7 @@ impl DiagnosticReport {
             resource_diagnostics: None,
             operation_index: None,
             operation_count: None,
+            causal_chain: None,
             learn_more: "https://developers.stellar.org/docs/learn/smart-contracts/errors"
                 .to_string(),
         }
