@@ -328,3 +328,36 @@ Prism could not find a config entry for the requested custom network name. It fe
 
 **`Failed to parse config file … as TOML`**
 Your config file has a syntax error. Validate it with `taplo lint ~/.grat/config.toml` or check the TOML spec at <https://toml.io>.
+
+---
+
+## Server Environment Configuration & Validation
+
+The Prism HTTP/WebSocket server (`apps/server/src/config.ts`) validates all environment variables at startup and fails fast with a `ConfigValidationError` listing **every** offending key.
+
+### Production Security Requirements
+
+When `NODE_ENV=production`, the server refuses to start unless all required security settings are configured:
+
+| Environment Variable | Required in Production | Notes |
+| --- | --- | --- |
+| `REDIS_URL` | Yes | Must use `redis://` or `rediss://`. |
+| `JWT_SECRET` | Yes | Must be at least 32 characters and cannot equal the development default. |
+| `CORS_ORIGINS` | Yes | Explicit comma-separated `http://` or `https://` origins; wildcard `*` is rejected. |
+| `DISABLE_SESSION_AUTH` | Must be `false` | Session authentication cannot be disabled in production. |
+
+### CLI Validation & Redacted Support Dump
+
+Validate your environment without starting the HTTP listener:
+
+```bash
+pnpm --filter grat-server config:validate
+```
+
+Print a redacted configuration and schema dump for support diagnostics (all secrets, API keys, and embedded URL credentials are replaced with `[REDACTED]`):
+
+```bash
+npx tsx apps/server/src/config.ts --dump-config
+```
+
+The same redacted snapshot and environment schema are exposed at runtime on `GET /api/config/diagnostics`.
