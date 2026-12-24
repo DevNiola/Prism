@@ -25,6 +25,25 @@ Transaction replaying occurs in a local, isolated sandbox.
 
 All external inputs, including XDR payloads and WASM contract metadata, are strictly validated at the boundary before processing to prevent exploitation of the parsing engines.
 
+## Container Image Signing and Verification
+
+Official container images (`ghcr.io/devniola/prism-server` and `ghcr.io/devniola/prism-web`) are signed during release workflows using Sigstore Cosign keyless signing via GitHub Actions OIDC and recorded in Rekor.
+
+- **OIDC Issuer**: `https://token.actions.githubusercontent.com`
+- **Certificate Identity**: `^https://github\.com/DevNiola/Prism/\.github/workflows/container-build\.yml@refs/tags/v.*$`
+- **Transparency Log**: `https://rekor.sigstore.dev`
+
+Verify published images with Cosign before deployment:
+
+```bash
+cosign verify \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+  --certificate-identity-regexp "^https://github\.com/DevNiola/Prism/\.github/workflows/container-build\.yml@refs/tags/v.*$" \
+  ghcr.io/devniola/prism-server:latest
+```
+
+You can also run `./deploy/scripts/verify-image.sh` or enforce admission-time verification in Kubernetes with the Kyverno policy in `deploy/k8s/policies/verify-prism-images.yaml`.
+
 ## Reporting Vulnerabilities
 
 If you identify a security vulnerability in Prism, please report it privately by emailing the project maintainers. Do not open public issues for security-related concerns.

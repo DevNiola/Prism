@@ -42,3 +42,40 @@ checks dependency readiness and the Prometheus uptime sample through localhost.
 A rollout that stops making progress is marked failed after 10 minutes. Use
 `kubectl -n prism-staging rollout undo deployment/prism-server` to restore the
 previous revision if needed.
+
+## Verifying container image signatures
+
+All official Prism container images (`ghcr.io/devniola/prism-server` and
+`ghcr.io/devniola/prism-web`) are signed in CI using Sigstore Cosign keyless
+OIDC signing bound to the GitHub Actions release workflow.
+
+### Manual verification
+
+Run the verification script against the latest images (or pass specific tags /
+digests as arguments):
+
+```sh
+./deploy/scripts/verify-image.sh
+./deploy/scripts/verify-image.sh ghcr.io/devniola/prism-server:1.7.0
+```
+
+Or run `cosign verify` directly:
+
+```sh
+cosign verify \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+  --certificate-identity-regexp "^https://github\.com/DevNiola/Prism/\.github/workflows/container-build\.yml@refs/tags/v.*$" \
+  ghcr.io/devniola/prism-server:latest
+```
+
+### Kubernetes admission verification (Kyverno)
+
+To enforce signature verification at admission time in Kubernetes clusters
+running Kyverno, apply the bundled policy:
+
+```sh
+kubectl apply -f deploy/k8s/policies/verify-prism-images.yaml
+```
+
+The policy blocks unsigned or tampered `prism-server` and `prism-web` images
+and mutates mutable tags to verified immutable `sha256` digests.

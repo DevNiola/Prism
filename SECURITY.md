@@ -26,3 +26,29 @@ We run continuous automated security scanning via GitHub Actions (`.github/workf
 4. **Vulnerability & Misconfiguration Scanning**: Trivy scanner audits filesystem configurations, secrets, and container manifests.
 5. **Quality Gate**: Pull requests containing high-severity security findings are blocked from merging.
 
+## Container Image Signing & Verification
+
+Published container images (`ghcr.io/devniola/prism-server` and `ghcr.io/devniola/prism-web`) are signed automatically during release builds using **Sigstore Cosign keyless signing** backed by GitHub Actions OIDC and recorded in the public Rekor transparency log. No long-lived static signing private keys are stored in CI.
+
+### Trusted Signing Identity
+
+| Parameter | Expected Value |
+| --- | --- |
+| **Signing Mechanism** | Sigstore Cosign keyless (Fulcio + Rekor) |
+| **OIDC Issuer** | `https://token.actions.githubusercontent.com` |
+| **Certificate Identity (SAN)** | `^https://github\.com/DevNiola/Prism/\.github/workflows/container-build\.yml@refs/tags/v.*$` |
+| **Transparency Log** | `https://rekor.sigstore.dev` |
+
+### Verifying Published Images
+
+Verify an image before deploying with `cosign` or the repository verification script (`deploy/scripts/verify-image.sh`):
+
+```bash
+cosign verify \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+  --certificate-identity-regexp "^https://github\.com/DevNiola/Prism/\.github/workflows/container-build\.yml@refs/tags/v.*$" \
+  ghcr.io/devniola/prism-server:latest
+```
+
+For Kubernetes admission enforcement, apply the Kyverno `ClusterPolicy` at `deploy/k8s/policies/verify-prism-images.yaml`.
+
