@@ -7,7 +7,7 @@ import {
   BudgetWarningError,
   ConcurrencyLimitError,
 } from "./errors";
-import type { BudgetStatus } from "../ai/types";
+import type { BudgetStatus, SessionBudgetStatus, BudgetAlertEvent } from "../ai/types";
 
 // ---------------------------------------------------------------------------
 // Redis key constants
@@ -241,5 +241,149 @@ export async function checkReplayBudget(
         });
       }
     }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Session-scoped BudgetTracker
+// ---------------------------------------------------------------------------
+
+/** Default fractional thresholds (50 %, 75 %, 90 %). */
+const DEFAULT_THRESHOLDS: readonly number[] = [0.5, 0.75, 0.9];
+
+interface SessionState {
+  consumed: number;
+  limit: number;
+  /** Set of thresholds (as the original fraction) that have already fired. */
+  firedThresholds: Set<number>;
+}
+
+/**
+ * Tracks cost consumption for individual sessions and emits `budget_alert`
+ * events when consumption crosses configured thresholds.
+ *
+ * Usage:
+ * ```ts
+ * const tracker = new BudgetTracker({ limit: 1000, thresholds: [0.5, 0.75, 0.9] });
+ * tracker.on("budget_alert", (evt: BudgetAlertEvent) => { ... });
+ * tracker.record("session-1", 300);
+ * ```
+ */
+export class BudgetTracker extends EventEmitter {
+  private readonly thresholds: readonly number[];
+  private readonly defaultLimit: number;
+  private readonly sessions = new Map<string, SessionState>();
+
+  /**
+   * @param opts.thresholds  Fractional thresholds to watch, e.g. [0.5, 0.75, 0.9].
+   *                         Defaults to [0.5, 0.75, 0.9].
+   * @param opts.limit       Default per-session cost limit. Required when
+   *                         `record()` is called without an explicit limit.
+   */
+  constructor(opts: { thresholds?: number[]; limit: number }) {
+    super();
+    this.thresholds = [...(opts.thresholds ?? DEFAULT_THRESHOLDS)].sort(
+      (a, b) => a - b,
+    );
+    this.defaultLimit = opts.limit;
+  }
+
+  /**
+   * Add `cost` to the running total for `sessionId` and fire any thresholds
+   * that are newly crossed.
+   *
+   * @param sessionId  Arbitrary session identifier (tx hash, user id, …).
+   * @param cost       Non-negative cost units to add.
+   * @param limit      Per-session limit. Falls back to the constructor default.
+   */
+  record(sessionId: string, cost: number, limit?: number): void {
+    if (cost < 0) {
+      throw new RangeError(`cost must be non-negative, got ${cost}`);
+    }
+
+    const resolvedLimit = limit ?? this.defaultLimit;
+
+    if (!this.sessions.has(sessionId)) {
+      this.sessions.set(sessionId, {
+        consumed: 0,
+        limit: resolvedLimit,
+        firedThresholds: new Set(),
+      });
+    }
+
+    const state = this.sessions.get(sessionId)!;
+    state.consumed += cost;
+
+    for (const threshold of this.thresholds) {
+      if (state.firedThresholds.has(threshold)) {
+        continue; // already fired — deduplicate
+      }
+
+      if (state.consumed / state.limit >= threshold) {
+        state.firedThresholds.add(threshold);
+
+        const percentage = parseFloat(
+          ((state.consumed / state.limit) * 100).toFixed(2),
+        );
+
+        const event: BudgetAlertEvent = {
+          sessionId,
+          threshold,
+          consumed: state.consumed,
+          limit: state.limit,
+          percentage,
+        };
+
+        logger.warn("Budget threshold crossed", {
+          sessionId,
+          threshold,
+          percentage,
+          consumed: state.consumed,
+          limit: state.limit,
+        });
+
+        // Emit locally (for ws/trace-stream and in-process listeners)
+        budgetWarningEmitter.emit("budget_alert", event);
+        // Also emit on this instance so callers can scope their listener
+        this.emit("budget_alert", event);
+      }
+    }
+  }
+
+  /**
+   * Return the current consumption status for `sessionId`.
+   * Returns zeroed values for sessions that have not yet been recorded.
+   */
+  getSessionStatus(sessionId: string): SessionBudgetStatus {
+    const state = this.sessions.get(sessionId);
+
+    if (!state) {
+      return {
+        consumed: 0,
+        limit: this.defaultLimit,
+        percentage: 0,
+        activeAlerts: [],
+      };
+    }
+
+    const percentage = parseFloat(
+      ((state.consumed / state.limit) * 100).toFixed(2),
+    );
+
+    const activeAlerts = [...state.firedThresholds].map(
+      (t) => `${Math.round(t * 100)}%`,
+    );
+
+    return { consumed: state.consumed, limit: state.limit, percentage, activeAlerts };
+  }
+
+  /** Remove all state for `sessionId` (call after a session ends). */
+  clearSession(sessionId: string): void {
+    this.sessions.delete(sessionId);
+  }
+
+  /** Remove all tracked sessions. */
+  clearAll(): void {
+    this.sessions.clear();
   }
 }
