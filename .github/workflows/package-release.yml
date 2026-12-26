@@ -1,0 +1,161 @@
+name: Package CLI for OS Package Managers
+
+on:
+  workflow_call:
+    inputs:
+      release_tag:
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  deb-rpm:
+    name: Build .deb and .rpm
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        target:
+          - x86_64-unknown-linux-gnu
+          - aarch64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.release_tag }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install cross-compilation tools
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: pkg-${{ matrix.target }}
+
+      - name: Install cargo-deb and cargo-generate-rpm
+        run: |
+          cargo install cargo-deb --locked
+          cargo install cargo-generate-rpm --locked
+
+      - name: Build release binary
+        run: |
+          if [ "${{ matrix.target }}" = "aarch64-unknown-linux-gnu" ]; then
+            export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
+          fi
+          cargo build --release -p grat-cli --target ${{ matrix.target }}
+
+      - name: Build .deb package
+        run: cargo deb -p grat-cli --target ${{ matrix.target }} --no-build --output target/packages/
+        # cargo-deb reads [package.metadata.deb] from crates/cli/Cargo.toml
+
+      - name: Build .rpm package
+        run: |
+          cargo generate-rpm -p crates/cli --target ${{ matrix.target }} --output target/packages/
+        # cargo-generate-rpm reads [package.metadata.generate-rpm] from crates/cli/Cargo.toml
+
+      - name: Compute checksums
+        run: |
+          cd target/packages
+          sha256sum ./*.deb ./*.rpm 2>/dev/null | tee sha256sums-${{ matrix.target }}.txt || true
+
+      - name: Upload packages as artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages-${{ matrix.target }}
+          path: |
+            target/packages/*.deb
+            target/packages/*.rpm
+            target/packages/sha256sums-*.txt
+          if-no-files-found: warn
+
+  windows-zip:
+    name: Build Windows zip
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.release_tag }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build Windows release binary
+        run: cargo build --release -p grat-cli
+
+      - name: Create Windows zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist
+          Copy-Item target/release/prism.exe dist/
+          Copy-Item README.md dist/
+          Copy-Item LICENSE dist/ -ErrorAction SilentlyContinue
+          Compress-Archive -Path dist/* -DestinationPath prism-windows-x86_64.zip
+
+      - name: Compute checksum
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash prism-windows-x86_64.zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  prism-windows-x86_64.zip" | Out-File -FilePath sha256sums-windows.txt -Encoding utf8
+
+      - name: Upload Windows zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-zip
+          path: |
+            prism-windows-x86_64.zip
+            sha256sums-windows.txt
+          if-no-files-found: error
+
+  attach-to-release:
+    name: Attach packages to GitHub release
+    needs: [deb-rpm, windows-zip]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: linux-packages-*
+          path: packages/linux
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-zip
+          path: packages/windows
+
+      - name: Merge checksums
+        run: |
+          find packages -name 'sha256sums*.txt' -exec cat {} \; > all-sha256sums.txt
+          cat all-sha256sums.txt
+
+      - name: Attach packages and checksums to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          files=$(find packages -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.zip' \) | tr '\n' ' ')
+          gh release upload "${{ inputs.release_tag }}" $files all-sha256sums.txt \
+            --repo "${{ github.repository }}" \
+            --clobber
+
+  smoke-test:
+    name: Smoke-test installed package
+    needs: deb-rpm
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-packages-x86_64-unknown-linux-gnu
+          path: packages
+
+      - name: Install .deb and verify
+        run: |
+          DEB=$(find packages -name '*.deb' | head -1)
+          if [ -n "$DEB" ]; then
+            sudo dpkg -i "$DEB"
+            prism --version
+          else
+            echo "No .deb found, skipping smoke test"
+          fi

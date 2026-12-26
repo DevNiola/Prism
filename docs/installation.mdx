@@ -4,9 +4,40 @@ description: "Install the Prism command-line debugger."
 icon: "download"
 ---
 
-## Install the CLI
+## Package manager install (Linux)
 
-Install the CLI from the repository with a current stable Rust toolchain. The Cargo package is named `grat-cli` and installs the `prism` executable.
+Pre-built `.deb` and `.rpm` packages for `x86_64` and `aarch64` are attached to every release.
+
+### Debian / Ubuntu
+
+```bash
+# Replace <version> with the release tag, e.g. v0.2.0
+wget https://github.com/DevNiola/Prism/releases/download/<version>/prism_<version>_amd64.deb
+sudo dpkg -i prism_<version>_amd64.deb
+prism --version
+```
+
+### Fedora / RHEL / openSUSE
+
+```bash
+wget https://github.com/DevNiola/Prism/releases/download/<version>/prism-<version>-1.x86_64.rpm
+sudo rpm -i prism-<version>-1.x86_64.rpm
+prism --version
+```
+
+### Verify package integrity
+
+Every release attaches an `all-sha256sums.txt` file you can use to verify downloads:
+
+```bash
+sha256sum --check all-sha256sums.txt
+```
+
+## Windows
+
+Download `prism-windows-x86_64.zip` from the [Releases](https://github.com/DevNiola/Prism/releases) page, extract it, and add the extracted directory to your `PATH`.
+
+## Install from Cargo
 
 ```bash
 cargo install --git https://github.com/DevNiola/Prism.git --branch main grat-cli
