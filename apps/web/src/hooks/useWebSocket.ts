@@ -1,13 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 
-import type { DiagnosticEventEntry } from "@/lib/types";
-
-export type WebSocketStatus =
-  | "connecting"
-  | "open"
-  | "reconnecting"
-  | "closed";
-
 export interface TraceNode {
   node: any;
   path: number[];
@@ -31,57 +23,92 @@ export interface StateDiffEntry {
   change_type: string;
 }
 
+/** Emitted by the server when the buffer does not cover the missed gap. */
+export interface GapMarker {
+  type: "gap";
+  from_seq: number;
+  to_seq: number;
+  reason: "buffer_overflow";
+}
+
 export interface TraceStreamCallbacks {
-  onTraceStarted?: (data: { tx_hash: string; ledger_sequence: number; total_nodes?: number }) => void;
+  onTraceStarted?: (data: { tx_hash: string; ledger_sequence: number }) => void;
   onTraceNode?: (data: TraceNode) => void;
   onResourceUpdate?: (data: ResourceUpdate) => void;
   onStateDiffEntry?: (data: StateDiffEntry) => void;
-  onTraceCompleted?: (data: {
-    total_nodes: number;
-    duration_ms: number;
-    diagnostic_events?: DiagnosticEventEntry[];
-  }) => void;
+  onTraceCompleted?: (data: { total_nodes: number; duration_ms: number }) => void;
   onTraceError?: (data: { error: string }) => void;
+  /**
+   * Called when the server signals that the replay buffer does not cover the
+   * gap between the last received frame and the current head of the stream.
+   * The UI should indicate that some frames were missed and offer a full reload.
+   */
+  onGap?: (data: GapMarker) => void;
 }
 
-export function useWebSocket(url: string, callbacks?: TraceStreamCallbacks) {
+const BASE_BACKOFF_MS = 1_000;
+const MAX_BACKOFF_MS = 30_000;
+const MAX_RECONNECT_ATTEMPTS = 10;
+
+export function useWebSocket(
+  url: string,
+  txHash?: string,
+  callbacks?: TraceStreamCallbacks,
+) {
   const wsRef = useRef<WebSocket | null>(null);
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const callbacksRef = useRef(callbacks);
-  useEffect(() => {
-    callbacksRef.current = callbacks;
-  }, [callbacks]);
-
-  const close = useCallback(() => {
-    const ws = wsRef.current;
-    wsRef.current = null;
-    if (ws) ws.close();
-    setConnected(false);
-  }, []);
+  /**
+   * The sequence number of the last successfully received frame.
+   * Stored in a ref so the reconnect closure always reads the current value
+   * without triggering extra renders.
+   */
+  const lastSeqRef = useRef<number>(0);
+  const reconnectAttemptRef = useRef<number>(0);
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const unmountedRef = useRef(false);
 
   const connect = useCallback(() => {
-    if (!url) return null;
+    if (!url || unmountedRef.current) return;
 
     const ws = new WebSocket(url);
     wsRef.current = ws;
 
     ws.onopen = () => {
-      if (wsRef.current !== ws) return;
+      if (unmountedRef.current) return;
+      reconnectAttemptRef.current = 0;
       setConnected(true);
       setError(null);
+
+      // If this is a reconnect (lastSeq > 0) and we know the txHash, send a
+      // resume message so the server can replay any missed frames.
+      if (txHash) {
+        if (lastSeqRef.current > 0) {
+          ws.send(
+            JSON.stringify({
+              type: "resume",
+              tx_hash: txHash,
+              last_seq: lastSeqRef.current,
+            }),
+          );
+        } else {
+          ws.send(JSON.stringify({ type: "subscribe", tx_hash: txHash }));
+        }
+      }
     };
 
     ws.onmessage = (event) => {
-      if (wsRef.current !== ws) return;
+      if (unmountedRef.current) return;
       try {
-        const callbacks = callbacksRef.current;
-        const message = JSON.parse(event.data);
+        const message = JSON.parse(event.data as string);
+
+        // Track sequence number for reconnect resume.
+        if (typeof message.seq === "number" && message.seq > lastSeqRef.current) {
+          lastSeqRef.current = message.seq;
+        }
 
         switch (message.type) {
-          case "subscribed":
-            break;
           case "trace_started":
             callbacks?.onTraceStarted?.(message);
             break;
@@ -101,6 +128,13 @@ export function useWebSocket(url: string, callbacks?: TraceStreamCallbacks) {
             callbacks?.onTraceError?.(message);
             setError(message.error);
             break;
+          case "gap":
+            callbacks?.onGap?.(message as GapMarker);
+            break;
+          case "subscribed":
+          case "resumed":
+            // Acknowledgement frames – no action needed.
+            break;
           default:
             console.warn("Unknown message type:", message.type);
         }
@@ -110,25 +144,39 @@ export function useWebSocket(url: string, callbacks?: TraceStreamCallbacks) {
     };
 
     ws.onerror = (event) => {
-      if (wsRef.current !== ws) return;
+      if (unmountedRef.current) return;
       console.error("WebSocket error:", event);
       setError("WebSocket connection error");
     };
 
     ws.onclose = () => {
-      if (wsRef.current !== ws) return;
-      wsRef.current = null;
-      callbacksRef.current?.onTraceError?.({ error: "Trace connection closed." });
+      if (unmountedRef.current) return;
       setConnected(false);
-    };
 
-    return ws;
-  }, [url]);
+      // Exponential back-off reconnect.
+      const attempt = reconnectAttemptRef.current;
+      if (attempt < MAX_RECONNECT_ATTEMPTS) {
+        const delay = Math.min(BASE_BACKOFF_MS * 2 ** attempt, MAX_BACKOFF_MS);
+        reconnectAttemptRef.current += 1;
+        reconnectTimerRef.current = setTimeout(connect, delay);
+      } else {
+        setError("WebSocket connection lost after maximum reconnect attempts.");
+      }
+    };
+  }, [url, txHash, callbacks]);
 
   useEffect(() => {
+    unmountedRef.current = false;
     connect();
-    return close;
-  }, [connect, close]);
+    return () => {
+      unmountedRef.current = true;
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current);
+      }
+      wsRef.current?.close();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [url, txHash]);
 
   const sendMessage = useCallback((message: any) => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
@@ -139,18 +187,10 @@ export function useWebSocket(url: string, callbacks?: TraceStreamCallbacks) {
   }, []);
 
   const requestTrace = useCallback(
-    (txHash: string) => {
-      const ws = wsRef.current ?? connect();
-      const message = JSON.stringify({ type: "subscribe", tx_hash: txHash });
-      if (ws?.readyState === WebSocket.OPEN) {
-        ws.send(message);
-      } else if (ws?.readyState === WebSocket.CONNECTING) {
-        ws.addEventListener("open", () => {
-          if (wsRef.current === ws) ws.send(message);
-        }, { once: true });
-      }
+    (hash: string) => {
+      sendMessage({ type: "subscribe", tx_hash: hash });
     },
-    [connect],
+    [sendMessage],
   );
 
   return {
@@ -158,6 +198,7 @@ export function useWebSocket(url: string, callbacks?: TraceStreamCallbacks) {
     error,
     sendMessage,
     requestTrace,
-    close,
+    /** Current sequence number, useful for debugging. */
+    lastSeq: lastSeqRef.current,
   };
 }
