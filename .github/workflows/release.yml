@@ -62,3 +62,89 @@ jobs:
       contents: write
     with:
       release_tag: ${{ needs.release.outputs.release_tag }}
+
+  supply_chain:
+    name: Attach SBOMs, Checksums & Release Notes
+    needs: [release, wasm, containers]
+    if: needs.release.outputs.released == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: read
+    env:
+      RELEASE_TAG: ${{ needs.release.outputs.release_tag }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.release.outputs.release_tag }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: pnpm/action-setup@v6
+        with:
+          version: "9"
+      - name: Install Syft for CycloneDX SBOM generation
+        uses: anchore/sbom-action/download-syft@v0
+      - name: Log in to GHCR to inspect published container images
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build release binary and npm package artifacts with CycloneDX SBOMs
+        run: |
+          mkdir -p release-assets
+          version="${RELEASE_TAG#v}"
+          repo_lower="${GITHUB_REPOSITORY,,}"
+
+          # 1. Rust CLI binary archive + CycloneDX SBOM
+          cargo build --release --locked --bin prism || cargo build --release --bin prism
+          bin_archive="prism-${RELEASE_TAG}-linux-x86_64.tar.gz"
+          tar -czf "release-assets/${bin_archive}" -C target/release prism
+          syft "dir:." -o "cyclonedx-json=release-assets/${bin_archive}.cdx.json"
+
+          # 2. npm package archives (server & web) + CycloneDX SBOMs
+          pnpm install --frozen-lockfile
+          for pkg in server web; do
+            tarball_name="grat-${pkg}-${RELEASE_TAG}.tgz"
+            (
+              cd "apps/${pkg}"
+              packed="$(npm pack --silent)"
+              mv "${packed}" "../../release-assets/${tarball_name}"
+            )
+            syft "dir:apps/${pkg}" -o "cyclonedx-json=release-assets/${tarball_name}.cdx.json"
+          done
+
+          # 3. Published container image CycloneDX SBOMs
+          for app in server web; do
+            image_ref="ghcr.io/${repo_lower}-${app}:${version}"
+            syft "registry:${image_ref}" -o "cyclonedx-json=release-assets/prism-${app}-image-${RELEASE_TAG}.cdx.json"
+          done
+
+          # 4. Generate per-asset .sha256 files and consolidated SHA256SUMS.txt
+          (
+            cd release-assets
+            : > SHA256SUMS.txt
+            for f in *; do
+              [[ -f "$f" ]] || continue
+              [[ "$f" == "SHA256SUMS.txt" || "$f" == *.sha256 ]] && continue
+              sha256sum "$f" > "${f}.sha256"
+              sha256sum "$f" >> SHA256SUMS.txt
+            done
+          )
+      - name: Gate release — fail if any artifact lacks an SBOM or SHA-256 checksum
+        run: |
+          bash scripts/verify-release-metadata.sh release-assets --notes-out release-notes-digests.md
+      - name: Upload artifacts, CycloneDX SBOMs, and checksums to GitHub Release
+        run: |
+          gh release upload "$RELEASE_TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
+      - name: Update release notes with artifact checksums and SBOM table
+        run: |
+          existing_notes="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json body --jq '.body')"
+          {
+            printf '%s\n\n' "$existing_notes"
+            cat release-notes-digests.md
+          } > updated-release-notes.md
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --notes-file updated-release-notes.md
