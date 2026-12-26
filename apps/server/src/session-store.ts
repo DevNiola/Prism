@@ -56,6 +56,13 @@ export interface TraceSnapshot {
   error?: string;
 }
 
+interface BudgetEntry {
+  name: string;
+  invocation_count: number;
+  cpu_instructions: number;
+  memory_bytes: number;
+}
+
 interface ResourceProfile {
   cpu_used: number;
   memory_used: number;
@@ -65,6 +72,10 @@ interface ResourceProfile {
   read_limit?: number;
   write_bytes?: number;
   write_limit?: number;
+  /** Top-N CPU/memory breakdown per host function. */
+  host_fn_breakdown?: BudgetEntry[];
+  /** Top-N CPU/memory breakdown per contract method. */
+  method_breakdown?: BudgetEntry[];
 }
 
 export const DEFAULT_BUDGET_THRESHOLDS: BudgetThresholds = {

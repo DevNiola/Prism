@@ -75,6 +75,18 @@ export interface ResourceProfileResponse {
   read_limit?: number;
   write_bytes?: number;
   write_limit?: number;
+  /** Top-N CPU/memory breakdown per host function (e.g. `map_new`, `vec_push`). */
+  host_fn_breakdown?: BudgetEntry[];
+  /** Top-N CPU/memory breakdown per contract method (e.g. `transfer`, `mint`). */
+  method_breakdown?: BudgetEntry[];
+}
+
+/** Aggregated budget for one named slot (host function or contract method). */
+export interface BudgetEntry {
+  name: string;
+  invocation_count: number;
+  cpu_instructions: number;
+  memory_bytes: number;
 }
 
 export interface StateDiffEntryResponse {

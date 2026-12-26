@@ -32,16 +32,7 @@ export interface TraceData {
   tx_hash: string;
   ledger_sequence: number;
   nodes: any[];
-  resource_profile?: {
-    cpu_used: number;
-    memory_used: number;
-    cpu_limit: number;
-    memory_limit: number;
-    read_bytes: number;
-    read_limit: number;
-    write_bytes: number;
-    write_limit: number;
-  };
+  resource_profile?: ResourceProfileResponse;
   state_diff: any[];
   diagnostic_events?: DiagnosticEventEntry[];
   completed: boolean;

@@ -138,6 +138,8 @@ pub fn generate_profile(
         write_limit: 0,
         hotspots,
         warnings: Vec::new(),
+        host_fn_breakdown,
+        method_breakdown,
     };
 
     if let Some(top) = profile.hotspots.first() {
