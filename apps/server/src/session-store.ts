@@ -26,6 +26,25 @@ export interface SessionMeta {
   updatedAt: string;
   /** Snapshot of the latest trace state pushed by the CLI (partial – streamed incrementally over WS). */
   traceSnapshot: TraceSnapshot | null;
+  budgetThresholds: BudgetThresholds;
+}
+
+export interface BudgetThresholds {
+  approachingLimit: number;
+  resourceLimits: {
+    cpu?: number;
+    memory?: number;
+    readBytes?: number;
+    writeBytes?: number;
+  };
+}
+
+export interface BudgetNotification {
+  type: "budget_alert";
+  alert: string;
+  resource_class: string;
+  severity: "warning" | "critical";
+  [key: string]: unknown;
 }
 
 export interface TraceSnapshot {
@@ -47,6 +66,11 @@ interface ResourceProfile {
   write_bytes?: number;
   write_limit?: number;
 }
+
+export const DEFAULT_BUDGET_THRESHOLDS: BudgetThresholds = {
+  approachingLimit: 0.8,
+  resourceLimits: {},
+};
 
 interface StateDiffEntry {
   key: string;
@@ -163,6 +187,7 @@ export class SessionStore {
     txHash: string;
     network: string;
     wsUrl: string;
+    budgetThresholds?: BudgetThresholds;
   }): Promise<SessionMeta> {
     const sessionId = randomBytes(16).toString("hex");
     const token = randomBytes(32).toString("hex");
@@ -177,6 +202,7 @@ export class SessionStore {
       createdAt: now,
       updatedAt: now,
       traceSnapshot: null,
+      budgetThresholds: opts.budgetThresholds ?? DEFAULT_BUDGET_THRESHOLDS,
     };
 
     await this.redis.set(
@@ -255,5 +281,28 @@ export class SessionStore {
     const b = Buffer.from(token);
     if (a.length !== b.length) return false;
     return timingSafeEqual(a, b);
+  }
+
+  async addNotification(
+    sessionId: string,
+    notification: BudgetNotification,
+  ): Promise<void> {
+    await this.redis.rpush(
+      `grat:session:${sessionId}:notifications`,
+      JSON.stringify(notification),
+    );
+    await this.redis.expire(
+      `grat:session:${sessionId}:notifications`,
+      SESSION_TTL_SECONDS,
+    );
+  }
+
+  async getNotifications(sessionId: string): Promise<BudgetNotification[]> {
+    const raw = await this.redis.lrange(
+      `grat:session:${sessionId}:notifications`,
+      0,
+      -1,
+    );
+    return raw.map((entry) => JSON.parse(entry) as BudgetNotification);
   }
 }
