@@ -4,6 +4,11 @@ import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import NetworkSwitcher from "./NetworkSwitcher";
+import {
+  ServerStatusBanner,
+  ServerStatusIndicator,
+} from "./ServerStatusIndicator";
+import { useServerHealth } from "@/hooks/useServerHealth";
 import { triggerTourReplay } from "@/components/shared/OnboardingTour";
 
 const NAV_LINKS = [
@@ -95,7 +100,9 @@ function ThemeIcon({ preference }: { preference: ThemePreference }) {
 export default function Header() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [statusDetailsOpen, setStatusDetailsOpen] = useState(false);
   const pathname = usePathname();
+  const health = useServerHealth();
   const menuRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const helpRef = useRef<HTMLDivElement>(null);
@@ -235,6 +242,19 @@ export default function Header() {
               </div>
             )}
           </div>
+          <ServerStatusIndicator
+            snapshot={health.snapshot}
+            wasm={health.wasm}
+            guidance={health.guidance}
+            isChecking={health.isChecking}
+            isIdle={health.isIdle}
+            pollIntervalMs={health.pollIntervalMs}
+            onRetry={() => {
+              void health.checkNow();
+            }}
+            open={statusDetailsOpen}
+            onOpenChange={setStatusDetailsOpen}
+          />
           <NetworkSwitcher />
         </div>
 
@@ -317,8 +337,24 @@ export default function Header() {
           ))}
         </ul>
 
-        {/* Network + theme in mobile menu */}
+        {/* Health, Network + theme in mobile menu */}
         <div className="px-4 pb-4 pt-1 border-t border-slate-800/50 space-y-3">
+          <div>
+            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2">
+              Server Status
+            </p>
+            <ServerStatusIndicator
+              snapshot={health.snapshot}
+              wasm={health.wasm}
+              guidance={health.guidance}
+              isChecking={health.isChecking}
+              isIdle={health.isIdle}
+              pollIntervalMs={health.pollIntervalMs}
+              onRetry={() => {
+                void health.checkNow();
+              }}
+            />
+          </div>
           <div>
             <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2">
               Network
@@ -340,6 +376,18 @@ export default function Header() {
           </div>
         </div>
       </div>
+
+      {/* Subtle degraded / offline status banner with actionable guidance */}
+      <ServerStatusBanner
+        snapshot={health.snapshot}
+        wasm={health.wasm}
+        guidance={health.guidance}
+        isChecking={health.isChecking}
+        onInspectStatus={() => setStatusDetailsOpen(true)}
+        onRetry={() => {
+          void health.checkNow();
+        }}
+      />
     </header>
   );
 }
