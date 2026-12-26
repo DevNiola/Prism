@@ -1,0 +1,44 @@
+# CODEOWNERS
+# Each line is a file pattern followed by one or more owners.
+# Owners are notified for review when a PR touches matching paths.
+# Last matching rule takes precedence.
+# See: https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
+
+# ─── Default fallback ────────────────────────────────────────────────────────
+*                               @RuggedDogo
+
+# ─── Core Rust crates ────────────────────────────────────────────────────────
+/crates/core/**                 @RuggedDogo
+/crates/wasm/**                 @RuggedDogo
+/crates/cli/**                  @RuggedDogo
+/crates/server/**               @RuggedDogo
+
+# ─── Error taxonomy / spec ────────────────────────────────────────────────────
+/taxonomy/**                    @RuggedDogo
+/crates/core/src/taxonomy/**    @RuggedDogo
+
+# ─── Server auth and WebSocket routes ─────────────────────────────────────────
+/apps/server/src/routes/**      @RuggedDogo
+/apps/server/src/ws/**          @RuggedDogo
+/apps/server/src/middleware/**  @RuggedDogo
+
+# ─── Frontend ─────────────────────────────────────────────────────────────────
+/apps/web/**                    @RuggedDogo
+
+# ─── GitHub Actions workflows ─────────────────────────────────────────────────
+/.github/workflows/**           @RuggedDogo
+/.github/CODEOWNERS             @RuggedDogo
+/.github/dependabot.yml         @RuggedDogo
+
+# ─── Deploy / infrastructure ──────────────────────────────────────────────────
+/deploy/**                      @RuggedDogo
+
+# ─── Release and publish workflows ────────────────────────────────────────────
+/.github/workflows/release.yml          @RuggedDogo
+/.github/workflows/publish-crates.yml   @RuggedDogo
+/.github/workflows/publish-npm.yml      @RuggedDogo
+/.github/workflows/publish-vscode.yml   @RuggedDogo
+
+# ─── Docs ─────────────────────────────────────────────────────────────────────
+/docs/**                        @RuggedDogo
+*.md                            @RuggedDogo
