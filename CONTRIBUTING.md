@@ -2,6 +2,9 @@
 
 We welcome contributions to Grat!
 
+For a directory-by-directory orientation to the codebase, see the
+[Workspace Map](./docs/workspace-map.mdx).
+
 ## Code of Conduct
 
 By participating, you agree to follow our [Code of Conduct](./CODE_OF_CONDUCT.md).

@@ -1,0 +1,295 @@
+---
+title: "Workspace Map"
+sidebarTitle: "Workspace Map"
+description: "A directory-by-directory guide to the Prism monorepo."
+icon: "map"
+---
+
+This page orients new contributors by describing every top-level directory in
+the repository, the build and test commands that affect each area, and anything
+unusual about naming.
+
+---
+
+## `crates/`
+
+Rust crates that form the core of Prism.  Build all of them from the repository
+root with:
+
+```sh
+cargo build --workspace --all-features
+```
+
+Run all Rust tests with:
+
+```sh
+cargo test --workspace
+```
+
+### `crates/core` — `grat-core`
+
+The central library.  Contains the error taxonomy loader, the decode engine,
+the replay engine (state reconstruction, sandbox, differ, profiler, trace),
+the cache store, and all shared types.  Every other Rust crate depends on this
+one.
+
+> **Naming note.** The Rust package is named `grat-core` and the CLI binary is
+> `grat`.  `Prism` is the product name used in the UI and docs.  You will see
+> both names throughout the codebase.
+
+Build only this crate:
+
+```sh
+cargo build -p grat-core
+```
+
+Run its unit tests:
+
+```sh
+cargo test -p grat-core
+```
+
+Run its benchmarks:
+
+```sh
+cargo bench -p grat-core
+```
+
+### `crates/cli` — `grat-cli`
+
+The command-line interface binary (`grat`).  Wraps `grat-core` with
+argument parsing and human-readable output formatters.
+
+Build and run the CLI:
+
+```sh
+cargo build --bin grat
+cargo run --bin grat -- --help
+```
+
+### `crates/wasm` — `grat-wasm`
+
+`grat-core` compiled to WebAssembly for in-browser decoding.  Used by the web
+frontend to run taxonomy lookups and decode operations client-side without a
+network round-trip.
+
+Build the WASM package (output goes to `crates/wasm/pkg/`):
+
+```sh
+cargo install wasm-pack --locked
+wasm-pack build crates/wasm --target web --release
+```
+
+Run browser-based WASM tests (requires Chrome or Chromium):
+
+```sh
+wasm-pack test --headless --chrome crates/wasm
+```
+
+---
+
+## `apps/`
+
+Node.js applications managed by pnpm.  Install all dependencies from the
+repository root:
+
+```sh
+pnpm install --no-frozen-lockfile
+```
+
+### `apps/server` — `grat-server`
+
+The HTTP and WebSocket API server.  Accepts decode and replay requests from the
+web frontend and from CLI callers that prefer the API over the binary.
+
+Build:
+
+```sh
+pnpm run build:server
+```
+
+Run in development (requires Redis; start it first with `docker compose up -d redis`):
+
+```sh
+REDIS_URL=redis://127.0.0.1:6379 GRAT_BINARY="$PWD/target/debug/grat" pnpm run dev:server
+```
+
+Run its tests:
+
+```sh
+pnpm --filter grat-server exec vitest run
+```
+
+### `apps/web` — `grat-web`
+
+The Next.js frontend.  Provides the browser-based decode UI, the execution
+timeline visualizer, and the time-travel debugger.
+
+Build (taxonomy must be built first):
+
+```sh
+pnpm run build:taxonomy
+pnpm run build:web
+```
+
+Run in development:
+
+```sh
+NEXT_PUBLIC_API_URL=http://localhost:3001 pnpm run dev:web
+```
+
+Run unit tests:
+
+```sh
+pnpm --filter grat-web exec vitest run
+```
+
+Run end-to-end tests (Playwright):
+
+```sh
+pnpm --filter grat-web exec playwright install chromium
+pnpm --filter grat-web exec playwright test
+```
+
+---
+
+## `extensions/`
+
+IDE extensions.  Managed by pnpm alongside `apps/`.
+
+### `extensions/vscode` — `grat-vscode`
+
+The VS Code extension.  Surfaces inline error decoding and transaction debugging
+directly inside the editor via the Language Server Protocol.
+
+Build:
+
+```sh
+pnpm run build:vscode
+```
+
+---
+
+## `taxonomy/`
+
+The error taxonomy database.  Contains the TOML file (`enhanced_error_taxonomy.toml`)
+that maps Soroban error codes to plain-English explanations, root causes, and
+suggested fixes.  This file is the primary contribution target for taxonomy work.
+
+Build the taxonomy into the formats consumed by the web app and server:
+
+```sh
+pnpm run build:taxonomy
+# or equivalently:
+node scripts/build-taxonomy.js
+```
+
+Lint the taxonomy for schema violations and protocol drift:
+
+```sh
+bash scripts/lint_taxonomy.sh
+bash scripts/check_taxonomy_protocol_drift.sh
+```
+
+See [Contributing to the Taxonomy](guides/contributing-taxonomy) for the
+contribution workflow.
+
+---
+
+## `docs/`
+
+Mintlify documentation source.  Pages are `.mdx` (or `.md` for internal
+reference pages that are not in the public nav).  Navigation is declared in
+`docs.json`.
+
+There is no local build step; push to the default branch and Mintlify's CI
+picks up changes automatically.
+
+---
+
+## `tests/`
+
+The `integration-tests` Rust crate.  Contains end-to-end tests for the decode
+pipeline that exercise `grat-core` against real (or fixture) transaction data.
+
+Run the integration tests:
+
+```sh
+cargo test -p integration-tests
+```
+
+Fixture data lives in `tests/fixtures/`; integration test source is in
+`tests/integration/`.
+
+---
+
+## `examples/`
+
+Standalone example programs showing how to use Prism's public interfaces.
+Each subdirectory is a self-contained project with its own README.
+
+| Directory | What it shows |
+|---|---|
+| `examples/api-clients/websocket-client/` | Connecting to the WebSocket API |
+| `examples/api-clients/mock-replay-submitter/` | Submitting replay requests via the HTTP API |
+| `examples/core-integration/fetch-taxonomy/` | Using `grat-core` as a library to query taxonomy entries |
+| `examples/cli-automation/` | Scripting the `grat` CLI from a shell |
+
+---
+
+## `deploy/`
+
+Infrastructure-as-code.
+
+### `deploy/k8s/`
+
+Kubernetes manifests for deploying the server and web app to a cluster.
+
+### `deploy/terraform/`
+
+Terraform configuration for provisioning the cloud resources the deployment
+requires.
+
+---
+
+## `scripts/`
+
+Shell and Node.js helper scripts used by CI and by local developer workflows.
+Not a package; run scripts directly.
+
+| Script | Purpose |
+|---|---|
+| `build-taxonomy.js` | Compiles `taxonomy/enhanced_error_taxonomy.toml` into JSON and TypeScript outputs |
+| `lint_taxonomy.sh` | Validates taxonomy entries against the schema |
+| `check_taxonomy_protocol_drift.sh` | Flags taxonomy entries that reference a protocol version older than the current network |
+| `apply-required-checks.sh` | Configures branch protection rules via the GitHub API (admin only) |
+| `publish-workspace-crates.py` | Publishes Rust crates to crates.io in dependency order |
+| `release-preview.mjs` | Generates a release preview from the changelog |
+| `verify-crate-published.sh` | Checks that a crate version has appeared on crates.io |
+
+---
+
+## Root files
+
+| File / Dir | Purpose |
+|---|---|
+| `Cargo.toml` | Rust workspace root; members are `crates/*` and `tests/` |
+| `pnpm-workspace.yaml` | pnpm workspace root; members are `apps/*` and `extensions/*` |
+| `rust-toolchain.toml` | Pins the Rust toolchain version for the workspace |
+| `docker-compose.yml` | Runs Redis, the API server, and the web app for local development |
+| `Makefile` | Convenience targets wrapping common build and test commands |
+| `CONTRIBUTING.md` | Development setup, testing commands, and PR guidelines |
+| `CHANGELOG.md` | Release history |
+| `mint.json` | Legacy Mintlify config file (superseded by `docs/docs.json`) |
+| `package.json` | Root pnpm manifest; holds shared `devDependencies` and workspace scripts |
+
+---
+
+## Naming: `grat-` packages
+
+Several Rust crates and npm packages carry the prefix `grat-` rather than
+`prism-`.  `grat` is the original project name.  The product was renamed to
+Prism before public launch, but the internal package names were not changed to
+avoid breaking existing integrations.  You will see `grat`, `grat-core`,
+`grat-server`, etc. throughout build output and import paths.  Treat them as
+synonyms for the corresponding Prism components.
