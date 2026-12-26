@@ -69,11 +69,12 @@ mod tests {
 
     #[test]
     fn taxonomy_warning_severity_is_correctly_parsed() {
+        use crate::taxonomy::schema::Severity as TaxonomySeverity;
         let db = TaxonomyDatabase::load_embedded().expect("taxonomy loads");
         let entry = db
             .lookup(&ErrorCategory::Storage, 4)
             .expect("storage code 4 in taxonomy");
-        assert_eq!(entry.severity, "Warning");
+        assert_eq!(entry.severity, TaxonomySeverity::Warning);
     }
 
     #[test]
@@ -158,20 +159,22 @@ mod tests {
 
     #[test]
     fn taxonomy_fatal_severity_is_correctly_parsed() {
+        use crate::taxonomy::schema::Severity as TaxonomySeverity;
         let db = TaxonomyDatabase::load_embedded().expect("taxonomy loads");
         let entry = db
             .lookup(&ErrorCategory::Context, 7)
             .expect("context code 7 in taxonomy");
-        assert_eq!(entry.severity, "Fatal");
+        assert_eq!(entry.severity, TaxonomySeverity::Fatal);
     }
 
     #[test]
     fn taxonomy_error_severity_is_correctly_parsed() {
+        use crate::taxonomy::schema::Severity as TaxonomySeverity;
         let db = TaxonomyDatabase::load_embedded().expect("taxonomy loads");
         let entry = db
             .lookup(&ErrorCategory::Auth, 1)
             .expect("auth code 1 in taxonomy");
-        assert_eq!(entry.severity, "Error");
+        assert_eq!(entry.severity, TaxonomySeverity::Error);
     }
 
     #[test]

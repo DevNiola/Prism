@@ -1,116 +1,154 @@
-# Stellar Error Taxonomy Database - Enhanced Schema
-# See: https://github.com/Toolbox-Lab/Grat/issues/381
+# Stellar / Soroban Error Taxonomy — Enhanced Schema
+# Migrated to the grat-core TaxonomySchema format.
+# See: crates/core/src/taxonomy/schema.rs for field definitions.
 
-[error.ZERO_BALANCE]
-title = "Zero Balance Error"
-description = "The account has insufficient balance for the transaction."
-code = "ERR_ZERO_BALANCE"
+[category]
+name = "Account"
+description = "Errors related to Stellar account state, balance requirements, and host function failures."
+source_module = "soroban-env-host/src/host.rs"
+
+# ---------------------------------------------------------------------------
+# Balance / funding errors
+# ---------------------------------------------------------------------------
+
+[[errors]]
+id = "account.zero_balance"
+category = "value"
+code = 900
+name = "ZeroBalance"
+severity = "Error"
 since_protocol = 19
-category = "account"
+summary = "The account has insufficient balance for the requested transaction."
+detailed_explanation = """
+A transfer or payment was attempted when the source account's balance is zero or below the
+amount required by the operation. The host rejects the invocation before execution begins.
+"""
+related_errors = ["account.underfunded"]
+documentation_url = "https://developers.stellar.org/docs/encyclopedia/errors#zero-balance"
 
-# NEW: Related Errors linking system
-[[error.ZERO_BALANCE.related_errors]]
-code = "ERR_UNDERFUNDED"
-relationship = "similar"
-description = "Underfunded error occurs when balance is below minimum reserve"
+[[errors.common_causes]]
+description = "Attempting to transfer more than the available balance from an account"
+likelihood = "high"
 
-[[error.ZERO_BALANCE.related_errors]]
-code = "ERR_ACCOUNT_NOT_FOUND"
-relationship = "precondition"
-description = "Account must exist before checking balance"
+[[errors.common_causes]]
+description = "Account balance was depleted by a prior transaction in the same batch"
+likelihood = "medium"
 
-# NEW: Documentation URL
-[error.ZERO_BALANCE.documentation]
-stellar_docs_url = "https://developers.stellar.org/docs/encyclopedia/errors#zero-balance"
-soroban_docs_url = "https://soroban.stellar.org/docs/reference/errors#zero-balance"
+[[errors.suggested_fixes]]
+description = "Check the account balance before constructing the transfer operation"
+difficulty = "easy"
+requires_upgrade = false
+steps = [
+    "Query the account balance via Horizon or RPC before building the transaction",
+    "Guard the transfer amount so it does not exceed available balance",
+]
+links = [
+    { label = "Stellar Errors — Zero Balance", url = "https://developers.stellar.org/docs/encyclopedia/errors#zero-balance" },
+    { label = "Soroban Errors Reference", url = "https://soroban.stellar.org/docs/reference/errors#zero-balance" },
+]
 
-# NEW: Since Protocol Version
-[error.ZERO_BALANCE.protocol]
-since_version = 19
-deprecated_in = null
-removed_in = null
+[[errors.suggested_fixes]]
+description = "Fund the account with enough XLM to cover the base reserve and the transaction amount"
+difficulty = "easy"
+requires_upgrade = false
+steps = [
+    "Use Friendbot (testnet) or a funding service (mainnet) to top up the account",
+    "Verify the new balance is sufficient before resubmitting",
+]
 
-# NEW: Contract-specific examples
-[[error.ZERO_BALANCE.examples]]
-contract = "token"
-scenario = "Transfer with insufficient balance"
-code_snippet = '''
-fn transfer(e: Env, from: Address, to: Address, amount: i128) {
-    let balance = read_balance(&e, from.clone());
-    if balance < amount {
-        panic_with_error!(e, Error::ZeroBalance);
-    }
-}
-'''
 
-[error.UNDERFUNDED]
-title = "Underfunded Error"
-description = "The account balance is below the minimum reserve requirement."
-code = "ERR_UNDERFUNDED"
+[[errors]]
+id = "account.underfunded"
+category = "value"
+code = 901
+name = "Underfunded"
+severity = "Error"
 since_protocol = 19
-category = "account"
+summary = "The account balance is below the minimum reserve requirement."
+detailed_explanation = """
+Every Stellar account must maintain a minimum XLM balance (the base reserve) to remain active.
+When an operation would reduce the balance below this threshold, the network rejects it with
+this error. The reserve amount scales with the number of ledger entries the account owns.
+"""
+related_errors = ["account.zero_balance"]
+documentation_url = "https://developers.stellar.org/docs/encyclopedia/errors#underfunded"
 
-[[error.UNDERFUNDED.related_errors]]
-code = "ERR_ZERO_BALANCE"
-relationship = "similar"
-description = "Both indicate insufficient funds; underfunded is reserve-specific"
+[[errors.common_causes]]
+description = "Creating an account with an initial balance below the minimum reserve"
+likelihood = "high"
 
-[error.UNDERFUNDED.documentation]
-stellar_docs_url = "https://developers.stellar.org/docs/encyclopedia/errors#underfunded"
-soroban_docs_url = "https://soroban.stellar.org/docs/reference/errors#underfunded"
+[[errors.common_causes]]
+description = "The account owns many sub-entries (trustlines, offers, signers) which raises the reserve"
+likelihood = "medium"
 
-[error.UNDERFUNDED.protocol]
-since_version = 19
+[[errors.suggested_fixes]]
+description = "Fund the new account with at least 2 × base_reserve XLM plus the operation amount"
+difficulty = "easy"
+requires_upgrade = false
+steps = [
+    "Calculate the required reserve: (2 + number_of_sub_entries) × 0.5 XLM",
+    "Add extra XLM for transaction fees",
+    "Fund to that amount before invoking create_account",
+]
+links = [
+    { label = "Stellar Errors — Underfunded", url = "https://developers.stellar.org/docs/encyclopedia/errors#underfunded" },
+    { label = "Minimum Balance", url = "https://developers.stellar.org/docs/learn/glossary#minimum-balance" },
+]
 
-[[error.UNDERFUNDED.examples]]
-contract = "token"
-scenario = "Create account with insufficient starting balance"
-code_snippet = '''
-fn create_account(e: Env, initial_balance: i128) {
-    if initial_balance < MIN_RESERVE {
-        panic_with_error!(e, Error::Underfunded);
-    }
-}
-'''
+[[errors.suggested_fixes]]
+description = "Remove unused sub-entries (trustlines, offers) to lower the minimum reserve"
+difficulty = "medium"
+requires_upgrade = false
 
-[error.HOST_FN_FAILED]
-title = "Host Function Failed"
-description = "A Soroban host function call failed during execution."
-code = "ERR_HOST_FN_FAILED"
+
+# ---------------------------------------------------------------------------
+# Host function failure
+# ---------------------------------------------------------------------------
+
+[[errors]]
+id = "account.host_fn_failed"
+category = "context"
+code = 902
+name = "HostFnFailed"
+severity = "Error"
 since_protocol = 20
-category = "runtime"
+summary = "A Soroban host function call failed during contract execution."
+detailed_explanation = """
+A host function called by the contract returned an error. This can be caused by invalid
+arguments, an exceeded budget, a missing ledger entry, or an internal host state that the
+function cannot satisfy. Diagnostic events typically contain the specific host function
+name and the error code.
+"""
+related_errors = ["account.zero_balance"]
+documentation_url = "https://developers.stellar.org/docs/encyclopedia/errors#host-fn-failed"
 
-[[error.HOST_FN_FAILED.related_errors]]
-code = "ERR_CONTRACT_TRAPPED"
-relationship = "similar"
-description = "Contract trap is a specific case where the contract explicitly aborts"
+[[errors.common_causes]]
+description = "Calling a host function with arguments that fail type or range validation"
+likelihood = "high"
 
-[[error.HOST_FN_FAILED.related_errors]]
-code = "ERR_BUDGET_EXCEEDED"
-relationship = "cascade"
-description = "Budget exceeded often causes subsequent host function failures"
+[[errors.common_causes]]
+description = "Insufficient CPU or memory budget for the host function to complete"
+likelihood = "medium"
 
-[error.HOST_FN_FAILED.documentation]
-stellar_docs_url = "https://developers.stellar.org/docs/encyclopedia/errors#host-fn-failed"
-soroban_docs_url = "https://soroban.stellar.org/docs/reference/errors#host-function-failure"
+[[errors.common_causes]]
+description = "A required ledger entry was missing from the transaction footprint"
+likelihood = "medium"
 
-[error.HOST_FN_FAILED.protocol]
-since_version = 20
+[[errors.suggested_fixes]]
+description = "Inspect diagnostic events to identify the failing host function and its error code"
+difficulty = "easy"
+requires_upgrade = false
+steps = [
+    "Re-run the transaction with diagnostic events enabled",
+    "Find the HostFnFailed event and read the inner error code",
+    "Look up that code in the taxonomy to get specific remediation advice",
+]
+links = [
+    { label = "Soroban Host Function Errors", url = "https://soroban.stellar.org/docs/reference/errors#host-function-failure" },
+    { label = "Stellar Encyclopedia — HostFnFailed", url = "https://developers.stellar.org/docs/encyclopedia/errors#host-fn-failed" },
+]
 
-[[error.HOST_FN_FAILED.examples]]
-contract = "defi"
-scenario = "Calling a host function with invalid arguments"
-code_snippet = '''
-fn deposit(e: Env, amount: i128) -> Result<(), Error> {
-    e.storage().instance().get::<Balance>(&DataKey::Balance)
-        .map_err(|_| Error::HostFnFailed)?;
-    Ok(())
-}
-'''
-
-# Schema validation metadata
-[metadata]
-version = "2.0"
-fields_required = ["title", "description", "code", "since_protocol"]
-fields_optional = ["related_errors", "documentation", "protocol", "examples", "category"]
-last_updated = "2026-07-29"
+[[errors.suggested_fixes]]
+description = "Re-run simulation to refresh the resource footprint before submission"
+difficulty = "easy"
+requires_upgrade = false

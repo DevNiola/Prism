@@ -222,7 +222,7 @@ mod tests {
             category = "budget"
             code = 1
             name = "CpuLimitExceeded"
-            severity = "error"
+            severity = "Error"
             summary = "CPU limit exceeded"
             detailed_explanation = "The contract used more CPU than allowed."
             common_causes = []

@@ -11,7 +11,11 @@ pub struct TaxonomyEntry {
 
     pub name: String,
 
-    pub severity: String,
+    /// Severity of this error. Using the [`Severity`] enum ensures only the
+    /// four canonical values (`Error`, `Warning`, `Info`, `Fatal`) are accepted
+    /// during TOML deserialization, so invalid values are caught at parse time
+    /// before the linter's own checks run.
+    pub severity: Severity,
 
     pub since_protocol: Option<u32>,
 
@@ -92,6 +96,10 @@ impl std::fmt::Display for ErrorCategory {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// File-level schema
+// ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

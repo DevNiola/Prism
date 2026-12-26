@@ -1,6 +1,7 @@
 use crate::decode::host_error::ClassifiedError;
 use crate::error::GratResult;
 use crate::taxonomy::loader::TaxonomyDatabase;
+use crate::taxonomy::schema::Severity as TaxonomySeverity;
 use crate::types::report::{DiagnosticReport, RootCause, Severity, SuggestedFix};
 
 pub fn build_report(error: &ClassifiedError) -> GratResult<DiagnosticReport> {
@@ -13,11 +14,11 @@ pub fn build_report(error: &ClassifiedError) -> GratResult<DiagnosticReport> {
             error_name: entry.name.clone(),
             summary: entry.summary.clone(),
             detailed_explanation: entry.detailed_explanation.clone(),
-            severity: match entry.severity.as_str() {
-                "Info" => Severity::Info,
-                "Warning" => Severity::Warning,
-                "Fatal" => Severity::Fatal,
-                _ => Severity::Error,
+            severity: match entry.severity {
+                TaxonomySeverity::Info => Severity::Info,
+                TaxonomySeverity::Warning => Severity::Warning,
+                TaxonomySeverity::Fatal => Severity::Fatal,
+                TaxonomySeverity::Error => Severity::Error,
             },
             root_causes: entry
                 .common_causes
