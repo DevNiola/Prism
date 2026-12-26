@@ -1,5 +1,9 @@
 import type { Metadata } from "next";
 import { ToastProvider } from "@/components/shared/Toast";
+import {
+  ThemeProvider,
+  themeScript,
+} from "@/components/shared/ThemeProvider";
 import "./globals.css";
 import ToastContainer from "@/components/shared/Toast";
 
@@ -15,18 +19,25 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en">
+    <html lang="en" suppressHydrationWarning>
+      {/* Inline script runs before first paint to set data-theme and prevent
+          a flash-of-wrong-theme when the user has an explicit preference stored. */}
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: themeScript }} />
+      </head>
       <body>
-        <ToastProvider>
-          {/* Skip-to-content link for keyboard and screen reader users */}
-          <a
-            href="#main-content"
-            className="sr-only focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:z-50 focus:px-4 focus:py-2 focus:bg-violet-600 focus:text-white focus:rounded-lg focus:font-medium focus:shadow-lg focus:outline-none focus:ring-2 focus:ring-violet-300"
-          >
-            Skip to main content
-          </a>
-          <div id="main-content">{children}</div>
-        </ToastProvider>
+        <ThemeProvider>
+          <ToastProvider>
+            {/* Skip-to-content link for keyboard and screen reader users */}
+            <a
+              href="#main-content"
+              className="sr-only focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:z-50 focus:px-4 focus:py-2 focus:bg-violet-600 focus:text-white focus:rounded-lg focus:font-medium focus:shadow-lg focus:outline-none focus:ring-2 focus:ring-violet-300"
+            >
+              Skip to main content
+            </a>
+            <div id="main-content">{children}</div>
+          </ToastProvider>
+        </ThemeProvider>
       </body>
     </html>
   );

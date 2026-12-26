@@ -13,6 +13,85 @@ const NAV_LINKS = [
   { href: "/debug", label: "Debug" },
 ];
 
+/** Cycles system → light → dark → system */
+function nextPreference(current: ThemePreference): ThemePreference {
+  if (current === "system") return "light";
+  if (current === "light") return "dark";
+  return "system";
+}
+
+function ariaLabel(preference: ThemePreference): string {
+  if (preference === "system") return "Switch to light theme";
+  if (preference === "light") return "Switch to dark theme";
+  return "Use system theme";
+}
+
+/** SVG icon representing the current theme preference. */
+function ThemeIcon({ preference }: { preference: ThemePreference }) {
+  if (preference === "light") {
+    return (
+      <svg
+        aria-hidden="true"
+        width="18"
+        height="18"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <circle cx="12" cy="12" r="5" />
+        <line x1="12" y1="1" x2="12" y2="3" />
+        <line x1="12" y1="21" x2="12" y2="23" />
+        <line x1="4.22" y1="4.22" x2="5.64" y2="5.64" />
+        <line x1="18.36" y1="18.36" x2="19.78" y2="19.78" />
+        <line x1="1" y1="12" x2="3" y2="12" />
+        <line x1="21" y1="12" x2="23" y2="12" />
+        <line x1="4.22" y1="19.78" x2="5.64" y2="18.36" />
+        <line x1="18.36" y1="5.64" x2="19.78" y2="4.22" />
+      </svg>
+    );
+  }
+
+  if (preference === "dark") {
+    return (
+      <svg
+        aria-hidden="true"
+        width="18"
+        height="18"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z" />
+      </svg>
+    );
+  }
+
+  // system / auto — monitor icon
+  return (
+    <svg
+      aria-hidden="true"
+      width="18"
+      height="18"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <rect x="2" y="3" width="20" height="14" rx="2" ry="2" />
+      <line x1="8" y1="21" x2="16" y2="21" />
+      <line x1="12" y1="17" x2="12" y2="21" />
+    </svg>
+  );
+}
+
 export default function Header() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -169,7 +248,6 @@ export default function Header() {
           aria-label={menuOpen ? "Close navigation menu" : "Open navigation menu"}
           className="md:hidden flex items-center justify-center w-9 h-9 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
         >
-          {/* Hamburger / X icon */}
           {menuOpen ? (
             <svg
               aria-hidden="true"
@@ -239,12 +317,27 @@ export default function Header() {
           ))}
         </ul>
 
-        {/* Network switcher in mobile menu */}
-        <div className="px-4 pb-4 pt-1 border-t border-slate-800/50">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2">
-            Network
-          </p>
-          <NetworkSwitcher />
+        {/* Network + theme in mobile menu */}
+        <div className="px-4 pb-4 pt-1 border-t border-slate-800/50 space-y-3">
+          <div>
+            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2">
+              Network
+            </p>
+            <NetworkSwitcher />
+          </div>
+          <div className="flex items-center gap-3">
+            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
+              Theme
+            </p>
+            <button
+              type="button"
+              onClick={() => setPreference(nextPreference(preference))}
+              aria-label={ariaLabel(preference)}
+              className="flex items-center justify-center w-8 h-8 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
+            >
+              <ThemeIcon preference={preference} />
+            </button>
+          </div>
         </div>
       </div>
     </header>
