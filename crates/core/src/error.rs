@@ -26,6 +26,43 @@ pub enum ArchiveErrorKind {
 
     #[error("decompression failed for '{file}': {reason}")]
     DecompressionFailed { file: String, reason: String },
+
+    /// The requested ledger sequence has been pruned from all configured archives and
+    /// cannot be replayed without additional archive sources.
+    #[error(
+        "ledger {ledger_sequence} has been pruned from all configured archives (oldest available \
+         checkpoint: {oldest_available:?})"
+    )]
+    LedgerPruned {
+        ledger_sequence: u32,
+        oldest_available: Option<u32>,
+    },
+
+    /// The transaction with the given hash was not found in the checkpoint's
+    /// transaction history files.
+    #[error(
+        "transaction '{tx_hash}' not found in checkpoint {checkpoint_seq} transaction history"
+    )]
+    TransactionNotInCheckpoint {
+        tx_hash: String,
+        checkpoint_seq: u32,
+    },
+
+    /// One or more ledger keys required by the transaction footprint could not be
+    /// found in any bucket in the checkpoint range.
+    #[error(
+        "ledger entry for key '{key_b64}' not found in any bucket up to checkpoint \
+         {checkpoint_seq}"
+    )]
+    LedgerEntryNotFound {
+        key_b64: String,
+        checkpoint_seq: u32,
+    },
+
+    /// The archive data exists but is structurally corrupt in a way that prevents
+    /// reconstruction (e.g. a bucket file with an invalid `BucketMetadata` header).
+    #[error("archive data for checkpoint {checkpoint_seq} is corrupt: {reason}")]
+    CorruptArchiveData { checkpoint_seq: u32, reason: String },
 }
 #[derive(Debug, Error)]
 pub enum GratError {

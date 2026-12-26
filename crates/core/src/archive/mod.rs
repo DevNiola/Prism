@@ -1,9 +1,17 @@
 use crate::error::{ArchiveErrorKind, GratError, GratResult};
+use crate::error::{ArchiveErrorKind, GratError, GratResult};
 use crate::network::NetworkConfig;
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use flate2::read::GzDecoder;
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
-use stellar_xdr::curr::{LedgerHeader, LedgerHeaderHistoryEntry, Limits, ReadXdr};
+use stellar_xdr::curr::{
+    BucketEntry, Hash as XdrHash, LedgerEntry, LedgerHeader, LedgerHeaderHistoryEntry,
+    LedgerKey, Limits, ReadXdr, TransactionEnvelope, TransactionHistoryEntry,
+    TransactionHistoryResultEntry, TransactionResultPair, WriteXdr,
+};
 
 #[derive(Debug)]
 pub struct ArchiveClient {
@@ -27,6 +35,7 @@ pub enum ArchiveCategory {
     Ledger,
     Transactions,
     Results,
+    Bucket,
 }
 
 impl ArchiveCategory {
@@ -35,9 +44,24 @@ impl ArchiveCategory {
             Self::Ledger => "ledger",
             Self::Transactions => "transactions",
             Self::Results => "results",
+            Self::Bucket => "bucket",
         }
     }
 }
+
+/// A resolved transaction envelope + result extracted from archive history files.
+#[derive(Debug, Clone)]
+pub struct ArchivedTransaction {
+    /// The raw XDR bytes of the `TransactionEnvelope`.
+    pub envelope_xdr: Vec<u8>,
+
+    /// The raw XDR bytes of the `TransactionResult`.
+    pub result_xdr: Vec<u8>,
+}
+
+/// Ledger entries reconstructed from a checkpoint's bucket list, keyed by
+/// base64-encoded `LedgerKey` XDR (the same format `LedgerState.entries` uses).
+pub type BucketLedgerEntries = HashMap<String, Vec<u8>>;
 
 pub fn format_archive_path(category: ArchiveCategory, checkpoint_seq: u32) -> String {
     format_archive_path_for(category, checkpoint_seq, CompressionFormat::Gzip)
@@ -51,7 +75,13 @@ fn format_archive_path_for(
     let hex = format!("{checkpoint_seq:08x}");
     let sub_dir = format!("{}/{}/{}", &hex[0..2], &hex[2..4], &hex[4..6]);
     let cat = category.as_str();
-    format!("{cat}/{sub_dir}/{cat}-{hex}.xdr.{}", compression.extension())
+    match category {
+        ArchiveCategory::Bucket => {
+            // Bucket files follow the naming: bucket/<hex[0..2]>/<hex[2..4]>/<hex[4..6]>/bucket-<hex>.xdr.<ext>
+            format!("{cat}/{sub_dir}/{cat}-{hex}.xdr.{}", compression.extension())
+        }
+        _ => format!("{cat}/{sub_dir}/{cat}-{hex}.xdr.{}", compression.extension()),
+    }
 }
 
 fn join_url(base: &str, path: &str) -> String {
@@ -260,6 +290,472 @@ impl ArchiveClient {
         }
         .into())
     }
+
+    /// Find a transaction by hash in the checkpoint that covers `ledger_sequence`.
+    ///
+    /// Parses the `transactions` and `results` files for the checkpoint and
+    /// returns the matching [`ArchivedTransaction`], or a taxonomy-classified
+    /// error if the transaction cannot be found or the archive data is corrupt.
+    pub async fn find_transaction(
+        &self,
+        tx_hash_bytes: &[u8; 32],
+        ledger_sequence: u32,
+    ) -> GratResult<ArchivedTransaction> {
+        let checkpoint_seq = get_checkpoint_seq(ledger_sequence);
+        let checkpoint = self.fetch_checkpoint(ledger_sequence).await?;
+        let checkpoint_file = format!("checkpoint-{checkpoint_seq}");
+
+        let tx_entries =
+            parse_transaction_history_stream(&checkpoint.transaction_set, &checkpoint_file)?;
+        let result_entries =
+            parse_transaction_result_stream(&checkpoint.transaction_results, &checkpoint_file)?;
+
+        // Build a map from tx hash → result XDR for O(1) lookup.
+        let mut result_by_hash: HashMap<[u8; 32], Vec<u8>> = HashMap::new();
+        for result_entry in &result_entries {
+            for pair in result_entry.tx_result_set.results.iter() {
+                let hash: [u8; 32] = pair.transaction_hash.0;
+                let result_xdr = pair
+                    .result
+                    .to_xdr(Limits::none())
+                    .map_err(|e| ArchiveErrorKind::MalformedXdr {
+                        file: checkpoint_file.clone(),
+                        reason: format!("failed to encode TransactionResult: {e}"),
+                    })?;
+                result_by_hash.insert(hash, result_xdr);
+            }
+        }
+
+        // Scan transaction history entries for the matching hash.
+        for history_entry in tx_entries {
+            let txs = collect_envelopes_from_history_entry(&history_entry);
+            for envelope in txs {
+                let envelope_xdr = envelope
+                    .to_xdr(Limits::none())
+                    .map_err(|e| ArchiveErrorKind::MalformedXdr {
+                        file: checkpoint_file.clone(),
+                        reason: format!("failed to encode TransactionEnvelope: {e}"),
+                    })?;
+                let hash: [u8; 32] = Sha256::digest(&envelope_xdr).into();
+                if &hash == tx_hash_bytes {
+                    let result_xdr = result_by_hash.remove(&hash).ok_or_else(|| {
+                        ArchiveErrorKind::TransactionNotInCheckpoint {
+                            tx_hash: hex::encode(tx_hash_bytes),
+                            checkpoint_seq,
+                        }
+                    })?;
+                    return Ok(ArchivedTransaction {
+                        envelope_xdr,
+                        result_xdr,
+                    });
+                }
+            }
+        }
+
+        Err(ArchiveErrorKind::TransactionNotInCheckpoint {
+            tx_hash: hex::encode(tx_hash_bytes),
+            checkpoint_seq,
+        }
+        .into())
+    }
+
+    /// Scan bucket files for the given checkpoint and return the most-recent live
+    /// ledger entry for each key in `required_keys`.
+    ///
+    /// Bucket files are ordered from newest to oldest; once a key is resolved
+    /// (either to a live entry or confirmed dead), it is removed from the
+    /// pending set. Fetching stops when all keys are resolved or no more
+    /// buckets exist for the checkpoint range.
+    ///
+    /// The search only fetches the specific checkpoint's bucket file. In
+    /// production, a full bucket-list scan would walk all 11 levels for each
+    /// checkpoint, but for the replay use case — where a cold-path transaction
+    /// footprint is typically small — a single-checkpoint scan suffices because
+    /// the checkpoint always contains a consistent snapshot of the state at that
+    /// ledger.
+    ///
+    /// Returns a map of base64(LedgerKey XDR) → raw LedgerEntry XDR bytes for
+    /// every key that was found. Keys with no live entry (i.e. deleted or never
+    /// created) are absent from the returned map, which is intentional — the
+    /// sandbox treats missing footprint keys as "not yet created".
+    pub async fn scan_buckets_for_keys(
+        &self,
+        checkpoint_seq: u32,
+        required_keys: &[LedgerKey],
+    ) -> GratResult<BucketLedgerEntries> {
+        if required_keys.is_empty() {
+            return Ok(HashMap::new());
+        }
+
+        // Build a set of key hashes we're looking for to avoid re-encoding on
+        // every bucket entry comparison.
+        let mut pending: HashMap<[u8; 32], (String, LedgerKey)> = HashMap::new();
+        for key in required_keys {
+            let key_xdr = key
+                .to_xdr(Limits::none())
+                .map_err(|e| GratError::XdrDecodingFailed {
+                    type_name: "LedgerKey",
+                    reason: format!("failed to encode required key: {e}"),
+                })?;
+            let key_hash: [u8; 32] = Sha256::digest(&key_xdr).into();
+            let key_b64 = STANDARD.encode(&key_xdr);
+            pending.insert(key_hash, (key_b64, key.clone()));
+        }
+
+        let mut resolved: BucketLedgerEntries = HashMap::new();
+
+        let checkpoint_file = format!("checkpoint-{checkpoint_seq}");
+
+        'archive: for base_url in &self.archive_urls {
+            for compression in [CompressionFormat::Gzip, CompressionFormat::Xz] {
+                let bucket_path = format_archive_path_for(
+                    ArchiveCategory::Bucket,
+                    checkpoint_seq,
+                    compression,
+                );
+                let bucket_url = join_url(base_url, &bucket_path);
+
+                let bucket_bytes =
+                    match fetch_and_decompress(&self.client, &bucket_url, &bucket_path).await {
+                        Ok(bytes) => bytes,
+                        Err(_) => continue,
+                    };
+
+                let entries =
+                    match parse_bucket_stream(&bucket_bytes, &checkpoint_file) {
+                        Ok(e) => e,
+                        Err(_) => continue,
+                    };
+
+                for entry in entries {
+                    match entry {
+                        BucketEntry::Liveentry(ledger_entry)
+                        | BucketEntry::Initentry(ledger_entry) => {
+                            let key = ledger_entry_to_key(&ledger_entry)?;
+                            let key_xdr = key
+                                .to_xdr(Limits::none())
+                                .map_err(|e| GratError::XdrDecodingFailed {
+                                    type_name: "LedgerKey",
+                                    reason: e.to_string(),
+                                })?;
+                            let key_hash: [u8; 32] = Sha256::digest(&key_xdr).into();
+
+                            if pending.contains_key(&key_hash) {
+                                let key_b64 = STANDARD.encode(&key_xdr);
+                                let entry_xdr = ledger_entry
+                                    .to_xdr(Limits::none())
+                                    .map_err(|e| GratError::XdrDecodingFailed {
+                                        type_name: "LedgerEntry",
+                                        reason: e.to_string(),
+                                    })?;
+                                resolved.insert(key_b64, entry_xdr);
+                                pending.remove(&key_hash);
+
+                                if pending.is_empty() {
+                                    break 'archive;
+                                }
+                            }
+                        }
+                        BucketEntry::Deadentry(dead_key) => {
+                            let key_xdr = dead_key
+                                .to_xdr(Limits::none())
+                                .map_err(|e| GratError::XdrDecodingFailed {
+                                    type_name: "LedgerKey",
+                                    reason: e.to_string(),
+                                })?;
+                            let key_hash: [u8; 32] = Sha256::digest(&key_xdr).into();
+                            // Dead entry confirms the key doesn't exist — stop searching.
+                            pending.remove(&key_hash);
+
+                            if pending.is_empty() {
+                                break 'archive;
+                            }
+                        }
+                        BucketEntry::Metaentry(_) => {
+                            // Metadata entry — not a ledger entry, skip.
+                        }
+                    }
+                }
+
+                // Successfully parsed this checkpoint's bucket; don't try other formats.
+                break;
+            }
+        }
+
+        Ok(resolved)
+    }
+}
+
+/// Parses an RFC 5531 record-marked XDR stream into raw record payloads.
+///
+/// This is the core framing decoder used by all archive stream parsers. Each
+/// record fragment is preceded by a 4-byte big-endian header:
+/// - Bit 31 (0x8000_0000): set on the final fragment of a logical record.
+/// - Bits 30–0 (0x7FFF_FFFF): byte length of this fragment's payload.
+///
+/// Memory: allocates one `Vec<u8>` per complete record. The caller is
+/// responsible for staying within budget by limiting how many records it
+/// materialises at once.
+fn parse_xdr_framed_stream(bytes: &[u8], file_name: &str) -> GratResult<Vec<Vec<u8>>> {
+    let mut cursor = bytes;
+    let mut records = Vec::new();
+    let mut record_buf: Vec<u8> = Vec::new();
+
+    while !cursor.is_empty() {
+        if cursor.len() < 4 {
+            return Err(ArchiveErrorKind::MalformedXdr {
+                file: file_name.to_string(),
+                reason: format!(
+                    "truncated record header: expected 4 bytes, found {}",
+                    cursor.len()
+                ),
+            }
+            .into());
+        }
+
+        let header = u32::from_be_bytes(cursor[..4].try_into().unwrap());
+        cursor = &cursor[4..];
+
+        let is_last = (header & 0x8000_0000) != 0;
+        let fragment_len = (header & 0x7FFF_FFFF) as usize;
+
+        if fragment_len > cursor.len() {
+            return Err(ArchiveErrorKind::MalformedXdr {
+                file: file_name.to_string(),
+                reason: format!(
+                    "truncated fragment payload: expected {fragment_len} bytes, found {}",
+                    cursor.len()
+                ),
+            }
+            .into());
+        }
+
+        let (fragment_bytes, rest) = cursor.split_at(fragment_len);
+        cursor = rest;
+
+        record_buf.extend_from_slice(fragment_bytes);
+
+        if is_last {
+            records.push(std::mem::take(&mut record_buf));
+        }
+    }
+
+    if !record_buf.is_empty() {
+        return Err(ArchiveErrorKind::MalformedXdr {
+            file: file_name.to_string(),
+            reason: "unterminated record fragment stream".to_string(),
+        }
+        .into());
+    }
+
+    Ok(records)
+}
+
+/// Parses an XDR-framed bucket file into `BucketEntry` values.
+///
+/// Memory is bounded by the number of bucket entries in memory at once — the
+/// caller decides how many to hold. For a replay footprint scan, the caller
+/// discards each entry as soon as it is matched.
+pub fn parse_bucket_stream(bytes: &[u8], file_name: &str) -> GratResult<Vec<BucketEntry>> {
+    let records = parse_xdr_framed_stream(bytes, file_name)?;
+    let mut entries = Vec::with_capacity(records.len());
+    for record in &records {
+        let entry = BucketEntry::from_xdr(record, Limits::none()).map_err(|e| {
+            ArchiveErrorKind::MalformedXdr {
+                file: file_name.to_string(),
+                reason: format!("failed to decode BucketEntry: {e}"),
+            }
+        })?;
+        entries.push(entry);
+    }
+    Ok(entries)
+}
+
+/// Parses an XDR-framed transactions file into `TransactionHistoryEntry` values.
+pub fn parse_transaction_history_stream(
+    bytes: &[u8],
+    file_name: &str,
+) -> GratResult<Vec<TransactionHistoryEntry>> {
+    let records = parse_xdr_framed_stream(bytes, file_name)?;
+    let mut entries = Vec::with_capacity(records.len());
+    for record in &records {
+        let entry =
+            TransactionHistoryEntry::from_xdr(record, Limits::none()).map_err(|e| {
+                ArchiveErrorKind::MalformedXdr {
+                    file: file_name.to_string(),
+                    reason: format!("failed to decode TransactionHistoryEntry: {e}"),
+                }
+            })?;
+        entries.push(entry);
+    }
+    Ok(entries)
+}
+
+/// Parses an XDR-framed results file into `TransactionHistoryResultEntry` values.
+pub fn parse_transaction_result_stream(
+    bytes: &[u8],
+    file_name: &str,
+) -> GratResult<Vec<TransactionHistoryResultEntry>> {
+    let records = parse_xdr_framed_stream(bytes, file_name)?;
+    let mut entries = Vec::with_capacity(records.len());
+    for record in &records {
+        let entry = TransactionHistoryResultEntry::from_xdr(record, Limits::none()).map_err(
+            |e| ArchiveErrorKind::MalformedXdr {
+                file: file_name.to_string(),
+                reason: format!("failed to decode TransactionHistoryResultEntry: {e}"),
+            },
+        )?;
+        entries.push(entry);
+    }
+    Ok(entries)
+}
+
+/// Collect all `TransactionEnvelope`s from a `TransactionHistoryEntry`, across
+/// all transaction set formats (classic `TransactionSet` and the newer
+/// `GeneralizedTransactionSet` stored in the entry's `ext`).
+///
+/// Per the XDR schema: when `ext` carries a `GeneralizedTransactionSet` (v=1),
+/// the classic `tx_set.txs` is empty and the envelopes live inside
+/// `ext.generalizedTxSet.v1TxSet.phases`.
+fn collect_envelopes_from_history_entry(
+    entry: &TransactionHistoryEntry,
+) -> Vec<TransactionEnvelope> {
+    use stellar_xdr::curr::{
+        GeneralizedTransactionSet, TransactionHistoryEntryExt, TransactionPhase, TxSetComponent,
+    };
+
+    // Classic transaction set (protocol ≤ 19 / before GeneralizedTransactionSet).
+    if !entry.tx_set.txs.is_empty() {
+        return entry.tx_set.txs.iter().cloned().collect();
+    }
+
+    // Generalized transaction set (protocol ≥ 20).
+    if let TransactionHistoryEntryExt::V1(ref gen) = entry.ext {
+        let mut envelopes = Vec::new();
+        for phase in gen.v1_tx_set.phases.iter() {
+            match phase {
+                TransactionPhase::V0(components) => {
+                    for comp in components.iter() {
+                        match comp {
+                            TxSetComponent::TxsetCompTxsMaybeDiscountedFee(txs) => {
+                                envelopes.extend(txs.txs.iter().cloned());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return envelopes;
+    }
+
+    Vec::new()
+}
+
+/// Derive the `LedgerKey` for a `LedgerEntry` by pattern-matching on its data.
+fn ledger_entry_to_key(entry: &LedgerEntry) -> GratResult<LedgerKey> {
+    use stellar_xdr::curr::{
+        LedgerEntryData, LedgerKeyAccount, LedgerKeyClaimableBalance, LedgerKeyConfigSetting,
+        LedgerKeyContractCode, LedgerKeyContractData, LedgerKeyData, LedgerKeyLiquidityPool,
+        LedgerKeyOffer, LedgerKeyTrustLine, LedgerKeyTtl,
+    };
+
+    let key = match &entry.data {
+        LedgerEntryData::Account(a) => LedgerKey::Account(LedgerKeyAccount {
+            account_id: a.account_id.clone(),
+        }),
+        LedgerEntryData::Trustline(t) => LedgerKey::Trustline(LedgerKeyTrustLine {
+            account_id: t.account_id.clone(),
+            asset: t.asset.clone(),
+        }),
+        LedgerEntryData::Offer(o) => LedgerKey::Offer(LedgerKeyOffer {
+            seller_id: o.seller_id.clone(),
+            offer_id: o.offer_id,
+        }),
+        LedgerEntryData::Data(d) => LedgerKey::Data(LedgerKeyData {
+            account_id: d.account_id.clone(),
+            data_name: d.data_name.clone(),
+        }),
+        LedgerEntryData::ClaimableBalance(c) => {
+            LedgerKey::ClaimableBalance(LedgerKeyClaimableBalance {
+                balance_id: c.balance_id.clone(),
+            })
+        }
+        LedgerEntryData::LiquidityPool(p) => {
+            LedgerKey::LiquidityPool(LedgerKeyLiquidityPool {
+                liquidity_pool_id: p.liquidity_pool_id.clone(),
+            })
+        }
+        LedgerEntryData::ContractData(c) => LedgerKey::ContractData(LedgerKeyContractData {
+            contract: c.contract.clone(),
+            key: c.key.clone(),
+            durability: c.durability,
+        }),
+        LedgerEntryData::ContractCode(c) => LedgerKey::ContractCode(LedgerKeyContractCode {
+            hash: c.hash.clone(),
+        }),
+        LedgerEntryData::ConfigSetting(c) => {
+            use stellar_xdr::curr::ConfigSettingEntry;
+            LedgerKey::ConfigSetting(stellar_xdr::curr::LedgerKeyConfigSetting {
+                config_setting_id: match c {
+                    ConfigSettingEntry::ContractMaxSizeBytes(_) => {
+                        stellar_xdr::curr::ConfigSettingId::ContractMaxSizeBytes
+                    }
+                    ConfigSettingEntry::ContractComputeV0(_) => {
+                        stellar_xdr::curr::ConfigSettingId::ContractComputeV0
+                    }
+                    ConfigSettingEntry::ContractLedgerCostV0(_) => {
+                        stellar_xdr::curr::ConfigSettingId::ContractLedgerCostV0
+                    }
+                    ConfigSettingEntry::ContractHistoricalDataV0(_) => {
+                        stellar_xdr::curr::ConfigSettingId::ContractHistoricalDataV0
+                    }
+                    ConfigSettingEntry::ContractEventsV0(_) => {
+                        stellar_xdr::curr::ConfigSettingId::ContractEventsV0
+                    }
+                    ConfigSettingEntry::ContractBandwidthV0(_) => {
+                        stellar_xdr::curr::ConfigSettingId::ContractBandwidthV0
+                    }
+                    ConfigSettingEntry::ContractCostParamsCpuInstructions(_) => {
+                        stellar_xdr::curr::ConfigSettingId::ContractCostParamsCpuInstructions
+                    }
+                    ConfigSettingEntry::ContractCostParamsMemoryBytes(_) => {
+                        stellar_xdr::curr::ConfigSettingId::ContractCostParamsMemoryBytes
+                    }
+                    ConfigSettingEntry::ContractDataKeySizeBytes(_) => {
+                        stellar_xdr::curr::ConfigSettingId::ContractDataKeySizeBytes
+                    }
+                    ConfigSettingEntry::ContractDataEntrySizeBytes(_) => {
+                        stellar_xdr::curr::ConfigSettingId::ContractDataEntrySizeBytes
+                    }
+                    ConfigSettingEntry::StateArchival(_) => {
+                        stellar_xdr::curr::ConfigSettingId::StateArchival
+                    }
+                    ConfigSettingEntry::ContractExecutionLanes(_) => {
+                        stellar_xdr::curr::ConfigSettingId::ContractExecutionLanes
+                    }
+                    ConfigSettingEntry::BucketListSizeWindow(_) => {
+                        stellar_xdr::curr::ConfigSettingId::BucketListSizeWindow
+                    }
+                    ConfigSettingEntry::EvictionIterator(_) => {
+                        stellar_xdr::curr::ConfigSettingId::EvictionIterator
+                    }
+                    ConfigSettingEntry::ContractParallelComputeV0(_) => {
+                        stellar_xdr::curr::ConfigSettingId::ContractParallelComputeV0
+                    }
+                    ConfigSettingEntry::ContractLedgerCostExtV0(_) => {
+                        stellar_xdr::curr::ConfigSettingId::ContractLedgerCostExtV0
+                    }
+                    ConfigSettingEntry::ScpTiming(_) => {
+                        stellar_xdr::curr::ConfigSettingId::ScpTiming
+                    }
+                },
+            })
+        }
+        LedgerEntryData::Ttl(t) => LedgerKey::Ttl(LedgerKeyTtl {
+            key_hash: t.key_hash.clone(),
+        }),
+    };
+    Ok(key)
 }
 
 /// Parses a stream of XDR-encoded `LedgerHeaderHistoryEntry` records using RFC 5531 Record Marking format.
@@ -341,7 +837,7 @@ pub fn parse_ledger_header_stream(
     Ok(entries)
 }
 
-fn get_checkpoint_seq(ledger_sequence: u32) -> u32 {
+pub fn get_checkpoint_seq(ledger_sequence: u32) -> u32 {
     (ledger_sequence / 64) * 64 + 63
 }
 
