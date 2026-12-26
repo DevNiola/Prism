@@ -186,6 +186,7 @@ server.get("/api/budget-thresholds", async (_request, reply) => {
 });
 
 server.register(healthRoutes);
+server.register(metricsRoutes);
 server.register(replayRoutes, { prefix: "/api" });
 server.register(sessionRoutes, { prefix: "/api" });
 server.register(aiRoutes, { prefix: "/api" });
