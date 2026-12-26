@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { config } from "../config";
-import { getRedis } from "../redis";
+import { getStatus } from "../redis";
 import { replayQueue } from "../workers/queue";
 import { defaultRateLimiter } from "../middleware/rate-limiter";
 

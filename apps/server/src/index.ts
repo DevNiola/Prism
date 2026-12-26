@@ -131,11 +131,27 @@ server.decorate("sessionStore", sessionStore);
 // Ensure the Redis connection is live before accepting traffic, and close it
 // cleanly when the process shuts down.
 server.addHook("onReady", async () => {
+  // Probe Redis with a 5-second timeout. On failure the server starts in
+  // degraded mode; operations fall back to in-memory storage automatically.
+  const redisHealthy = await checkStartupHealth(5_000);
+  if (redisHealthy) {
+    server.log.info("Redis connection healthy on startup.");
+  } else {
+    server.log.warn(
+      "Redis unavailable on startup – server running in degraded mode (in-memory fallback active).",
+    );
+  }
+
+  // Start the 30-second background health check that will attempt to
+  // reconnect and replay any queued mutations when Redis recovers.
+  startHealthCheck();
+
   await sessionStore.connect();
-  server.log.info("Session store connected to Redis");
+  server.log.info("Session store ready.");
 });
 
 server.addHook("onClose", async () => {
+  stopHealthCheck();
   await sessionStore.disconnect();
   server.log.info("Session store disconnected from Redis");
 });

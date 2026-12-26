@@ -2,6 +2,11 @@ export {
   getRedis,
   closeRedis,
   getCircuitBreakerState,
+  isHealthy,
+  getStatus,
+  checkStartupHealth,
+  startHealthCheck,
+  stopHealthCheck,
   cacheSet,
   cacheGet,
   cacheDel,
@@ -13,3 +18,5 @@ export {
   getExpiry,
   scanKeys,
 } from "./client";
+
+export type { RedisStatus, CircuitBreakerState, PendingMutation } from "./client";

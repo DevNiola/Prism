@@ -1,4 +1,3 @@
-import Redis from "ioredis";
 import { randomBytes } from "crypto";
 import { config } from "./config";
 
@@ -81,10 +80,12 @@ export class SessionStore {
     });
   }
 
+  /** No-op — connection is managed by the Redis singleton. */
   async connect(): Promise<void> {
-    await this.redis.connect();
+    logger.info("[SessionStore] Using shared Redis connection (with in-memory fallback).");
   }
 
+  /** No-op — connection lifecycle is managed externally. */
   async disconnect(): Promise<void> {
     if (this.subscriber) {
       await this.subscriber.quit();
@@ -155,7 +156,7 @@ export class SessionStore {
   // ---------------------------------------------------------------------------
 
   /**
-   * Create a brand-new session and persist it in Redis.
+   * Create a brand-new session and persist it.
    * Returns the full SessionMeta including the generated token.
    */
   async create(opts: {
@@ -189,11 +190,11 @@ export class SessionStore {
   }
 
   /**
-   * Retrieve a session by ID.  Returns null when the session does not exist or
-   * has expired.
+   * Retrieve a session by ID.  Returns null when the session does not exist
+   * or has expired.
    */
   async get(sessionId: string): Promise<SessionMeta | null> {
-    const raw = await this.redis.get(redisKey(sessionId));
+    const raw = await cacheGet(redisKey(sessionId));
     if (!raw) return null;
     return JSON.parse(raw) as SessionMeta;
   }
@@ -236,8 +237,8 @@ export class SessionStore {
    * Remove a session immediately (e.g. CLI closes the debug session).
    */
   async delete(sessionId: string): Promise<boolean> {
-    const result = await this.redis.del(redisKey(sessionId));
-    return result === 1;
+    const count = await cacheDel(redisKey(sessionId));
+    return count > 0;
   }
 
   /**
