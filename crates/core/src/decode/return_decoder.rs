@@ -1,8 +1,9 @@
+use crate::decode::depth::{depth_exceeded_marker, MAX_SCVAL_DEPTH};
 use crate::decode::enum_decoder::EnumDecoder;
 use crate::decode::recursive_decoder::{RecursiveTypeDecoder, TypeRef};
 use crate::decode::struct_decoder::StructDecoder;
 use crate::decode::tuple_decoder::TupleDecoder;
-use crate::spec::decoder::{ContractFunction, ContractSpec, ContractStructDef};
+use crate::spec::decoder::{ContractFunction, ContractSpec};
 use serde_json::{json, Value};
 use stellar_xdr::curr::{ScSpecTypeDef, ScVal};
 
@@ -59,50 +60,55 @@ impl ReturnValueDecoder {
         val: &ScVal,
         type_def: Option<&ScSpecTypeDef>,
         contract_spec: Option<&ContractSpec>,
+        depth: usize,
     ) -> Value {
+        if depth > MAX_SCVAL_DEPTH {
+            return depth_exceeded_marker(depth);
+        }
+
         let Some(td) = type_def else {
-            return Self::decode_dynamic(val);
+            return Self::decode_dynamic_at(val, depth);
         };
 
         match td {
             ScSpecTypeDef::Void => Value::Null,
-            ScSpecTypeDef::Val => Self::decode_dynamic(val),
+            ScSpecTypeDef::Val => Self::decode_dynamic_at(val, depth),
             ScSpecTypeDef::Bool => match val {
                 ScVal::Bool(b) => json!(*b),
-                _ => Self::decode_dynamic(val),
+                _ => Self::decode_dynamic_at(val, depth),
             },
             ScSpecTypeDef::U32 => match val {
                 ScVal::U32(u) => json!(*u),
-                _ => Self::decode_dynamic(val),
+                _ => Self::decode_dynamic_at(val, depth),
             },
             ScSpecTypeDef::I32 => match val {
                 ScVal::I32(i) => json!(*i),
-                _ => Self::decode_dynamic(val),
+                _ => Self::decode_dynamic_at(val, depth),
             },
             ScSpecTypeDef::U64 => match val {
                 ScVal::U64(u) => json!(*u),
-                _ => Self::decode_dynamic(val),
+                _ => Self::decode_dynamic_at(val, depth),
             },
             ScSpecTypeDef::I64 => match val {
                 ScVal::I64(i) => json!(*i),
-                _ => Self::decode_dynamic(val),
+                _ => Self::decode_dynamic_at(val, depth),
             },
             ScSpecTypeDef::Timepoint => match val {
                 ScVal::Timepoint(t) => json!(t.0),
                 ScVal::U64(u) => json!(*u),
-                _ => Self::decode_dynamic(val),
+                _ => Self::decode_dynamic_at(val, depth),
             },
             ScSpecTypeDef::Duration => match val {
                 ScVal::Duration(d) => json!(d.0),
                 ScVal::U64(u) => json!(*u),
-                _ => Self::decode_dynamic(val),
+                _ => Self::decode_dynamic_at(val, depth),
             },
             ScSpecTypeDef::U128 => match val {
                 ScVal::U128(u) => {
                     let num = (u128::from(u.hi) << 64) | u128::from(u.lo);
                     json!(num.to_string())
                 }
-                _ => Self::decode_dynamic(val),
+                _ => Self::decode_dynamic_at(val, depth),
             },
             ScSpecTypeDef::I128 => match val {
                 ScVal::I128(i) => {
@@ -111,7 +117,7 @@ impl ReturnValueDecoder {
                     let num = (i128::from(i.hi) << 64) | lo;
                     json!(num.to_string())
                 }
-                _ => Self::decode_dynamic(val),
+                _ => Self::decode_dynamic_at(val, depth),
             },
             ScSpecTypeDef::U256 => match val {
                 ScVal::U256(u) => {
@@ -120,7 +126,7 @@ impl ReturnValueDecoder {
                         u.hi_hi, u.hi_lo, u.lo_hi, u.lo_lo
                     ))
                 }
-                _ => Self::decode_dynamic(val),
+                _ => Self::decode_dynamic_at(val, depth),
             },
             ScSpecTypeDef::I256 => match val {
                 ScVal::I256(i) => {
@@ -129,7 +135,7 @@ impl ReturnValueDecoder {
                         i.hi_hi, i.hi_lo, i.lo_hi, i.lo_lo
                     ))
                 }
-                _ => Self::decode_dynamic(val),
+                _ => Self::decode_dynamic_at(val, depth),
             },
             ScSpecTypeDef::Bytes | ScSpecTypeDef::BytesN(_) => match val {
                 ScVal::Bytes(b) => {
@@ -139,64 +145,64 @@ impl ReturnValueDecoder {
                     });
                     json!(format!("0x{hex_str}"))
                 }
-                _ => Self::decode_dynamic(val),
+                _ => Self::decode_dynamic_at(val, depth),
             },
             ScSpecTypeDef::String => match val {
                 ScVal::String(s) => json!(s.to_string()),
                 ScVal::Symbol(s) => json!(s.to_string()),
-                _ => Self::decode_dynamic(val),
+                _ => Self::decode_dynamic_at(val, depth),
             },
             ScSpecTypeDef::Symbol => match val {
                 ScVal::Symbol(s) => json!(s.to_string()),
                 ScVal::String(s) => json!(s.to_string()),
-                _ => Self::decode_dynamic(val),
+                _ => Self::decode_dynamic_at(val, depth),
             },
             ScSpecTypeDef::Address => match val {
                 ScVal::Address(addr) => {
                     json!(addr.to_string())
                 }
-                _ => Self::decode_dynamic(val),
+                _ => Self::decode_dynamic_at(val, depth),
             },
             ScSpecTypeDef::Error => match val {
                 ScVal::Error(e) => json!(format!("{e:?}")),
-                _ => Self::decode_dynamic(val),
+                _ => Self::decode_dynamic_at(val, depth),
             },
             ScSpecTypeDef::Option(opt_spec) => match val {
                 ScVal::Void => Value::Null,
                 ScVal::Vec(Some(v)) if v.is_empty() => Value::Null,
                 ScVal::Vec(Some(v)) if v.len() == 1 => {
-                    Self::decode_value(&v[0], Some(&opt_spec.value_type), contract_spec)
+                    Self::decode_value(&v[0], Some(&opt_spec.value_type), contract_spec, depth + 1)
                 }
-                other => Self::decode_value(other, Some(&opt_spec.value_type), contract_spec),
+                other => Self::decode_value(other, Some(&opt_spec.value_type), contract_spec, depth + 1),
             },
             ScSpecTypeDef::Result(res_spec) => match val {
                 ScVal::Vec(Some(v)) if v.len() == 2 => match &v[0] {
                     ScVal::Symbol(sym) if sym.to_string() == "Ok" => {
                         let ok_val =
-                            Self::decode_value(&v[1], Some(&res_spec.ok_type), contract_spec);
+                            Self::decode_value(&v[1], Some(&res_spec.ok_type), contract_spec, depth + 1);
                         json!({ "Ok": ok_val })
                     }
                     ScVal::Symbol(sym) if sym.to_string() == "Err" => {
                         let err_val =
-                            Self::decode_value(&v[1], Some(&res_spec.error_type), contract_spec);
+                            Self::decode_value(&v[1], Some(&res_spec.error_type), contract_spec, depth + 1);
                         json!({ "Err": err_val })
                     }
-                    _ => Self::decode_dynamic(val),
+                    _ => Self::decode_dynamic_at(val, depth),
                 },
                 ScVal::Error(e) => json!({ "Err": format!("{e:?}") }),
-                _ => Self::decode_dynamic(val),
+                _ => Self::decode_dynamic_at(val, depth),
             },
             ScSpecTypeDef::Vec(vec_spec) => match val {
                 ScVal::Vec(Some(v)) => {
                     let items: Vec<Value> = v
                         .iter()
                         .map(|item| {
-                            Self::decode_value(item, Some(&vec_spec.element_type), contract_spec)
+                            Self::decode_value(item, Some(&vec_spec.element_type), contract_spec, depth + 1)
                         })
                         .collect();
                     Value::Array(items)
                 }
-                _ => Self::decode_dynamic(val),
+                _ => Self::decode_dynamic_at(val, depth),
             },
             ScSpecTypeDef::Map(map_spec) => match val {
                 ScVal::Map(Some(m)) => {
@@ -206,7 +212,7 @@ impl ReturnValueDecoder {
 
                     for entry in m.iter() {
                         let key_val =
-                            Self::decode_value(&entry.key, Some(&map_spec.key_type), contract_spec);
+                            Self::decode_value(&entry.key, Some(&map_spec.key_type), contract_spec, depth + 1);
                         let val_val = Self::decode_value(
                             &entry.val,
                             Some(&map_spec.value_type),
@@ -227,7 +233,7 @@ impl ReturnValueDecoder {
                         Value::Array(pairs)
                     }
                 }
-                _ => Self::decode_dynamic(val),
+                _ => Self::decode_dynamic_at(val, depth),
             },
             ScSpecTypeDef::Tuple(tuple_spec) => match val {
                 ScVal::Vec(Some(v)) => {
@@ -235,7 +241,7 @@ impl ReturnValueDecoder {
                         v,
                         &tuple_spec.value_types,
                         |item, type_def| {
-                            Self::decode_value(item, Some(type_def), contract_spec)
+                            Self::decode_value(item, Some(type_def), contract_spec, depth + 1)
                         },
                     ) {
                         Ok(items) => Value::Array(items),
@@ -249,7 +255,7 @@ impl ReturnValueDecoder {
                 if let Some(cs) = contract_spec {
                     // 1. Check structs
                     if let Some(struct_def) = cs.structs.iter().find(|s| s.name == udt_name) {
-                        return Self::decode_struct(val, struct_def, cs);
+                        return StructDecoder::new().decode_at(val, struct_def, cs, depth);
                     }
                     // 2. Check enums
                     if let Some(enum_def) = cs.enums.iter().find(|e| e.name == udt_name) {
@@ -257,23 +263,20 @@ impl ReturnValueDecoder {
                     }
                     // 3. Check unions
                     if let Some(union_def) = cs.unions.iter().find(|u| u.name == udt_name) {
-                        return Self::decode_union(val, union_def, cs);
+                        return Self::decode_union(val, union_def, cs, depth);
                     }
                 }
                 // Fallback to dynamic decoding if UDT definition not in spec
-                Self::decode_dynamic(val)
+                Self::decode_dynamic_at(val, depth)
             }
         }
-    }
-
-    fn decode_struct(val: &ScVal, struct_def: &ContractStructDef, cs: &ContractSpec) -> Value {
-        StructDecoder::new().decode(val, struct_def, cs)
     }
 
     fn decode_union(
         val: &ScVal,
         union_def: &crate::spec::decoder::ContractUnionDef,
         cs: &ContractSpec,
+        depth: usize,
     ) -> Value {
         match val {
             ScVal::Symbol(sym) => json!(sym.to_string()),
@@ -281,7 +284,7 @@ impl ReturnValueDecoder {
                 let variant_name = match &v[0] {
                     ScVal::Symbol(s) => s.to_string(),
                     ScVal::String(s) => s.to_string(),
-                    _ => return Self::decode_dynamic(val),
+                    _ => return Self::decode_dynamic_at(val, depth),
                 };
 
                 let matching_case = union_def.cases.iter().find(|c| c.name == variant_name);
@@ -292,7 +295,7 @@ impl ReturnValueDecoder {
                                 .iter()
                                 .enumerate()
                                 .map(|(i, item)| {
-                                    Self::decode_value(item, type_defs.get(i), Some(cs))
+                                    Self::decode_value(item, type_defs.get(i), Some(cs), depth + 1)
                                 })
                                 .collect();
                             if payload.len() == 1 {
@@ -306,7 +309,7 @@ impl ReturnValueDecoder {
                             for (i, field) in fields.iter().enumerate() {
                                 let field_val = match items.get(i) {
                                     Some(item) => {
-                                        Self::decode_value(item, field.type_def.as_ref(), Some(cs))
+                                        Self::decode_value(item, field.type_def.as_ref(), Some(cs), depth + 1)
                                     }
                                     None => Value::Null,
                                 };
@@ -317,15 +320,32 @@ impl ReturnValueDecoder {
                             json!(variant_name)
                         }
                     }
-                    None => json!({ variant_name: Self::decode_dynamic(&v[1]) }),
+                    None => json!({ variant_name: Self::decode_dynamic_at(&v[1], depth) }),
                 }
             }
-            _ => Self::decode_dynamic(val),
+            _ => Self::decode_dynamic_at(val, depth),
         }
     }
 
     /// Dynamic fallback to decode any `ScVal` into structured JSON without type specifications.
+    ///
+    /// Public, depth-zero entry point; see [`Self::decode_dynamic_at`] for the
+    /// ceiling-aware core used by the recursive decoders.
     pub fn decode_dynamic(val: &ScVal) -> Value {
+        Self::decode_dynamic_at(val, 0)
+    }
+
+    /// Depth-aware dynamic fallback.
+    ///
+    /// The spec-driven decoders funnel mismatched payloads here instead of
+    /// restarting the depth counter, so a hostile value nested past
+    /// [`MAX_SCVAL_DEPTH`] is reported through the classified marker at the
+    /// level it was found rather than walked again from zero.
+    pub(crate) fn decode_dynamic_at(val: &ScVal, depth: usize) -> Value {
+        if depth > MAX_SCVAL_DEPTH {
+            return depth_exceeded_marker(depth);
+        }
+
         match val {
             ScVal::Void => Value::Null,
             ScVal::Bool(b) => json!(*b),
@@ -371,7 +391,10 @@ impl ReturnValueDecoder {
             }
             ScVal::Error(e) => json!(format!("{e:?}")),
             ScVal::Vec(Some(v)) => {
-                let items: Vec<Value> = v.iter().map(Self::decode_dynamic).collect();
+                let items: Vec<Value> = v
+                    .iter()
+                    .map(|item| Self::decode_dynamic_at(item, depth + 1))
+                    .collect();
                 Value::Array(items)
             }
             ScVal::Map(Some(m)) => {
@@ -380,8 +403,8 @@ impl ReturnValueDecoder {
                 let mut pairs = Vec::new();
 
                 for entry in m.iter() {
-                    let k = Self::decode_dynamic(&entry.key);
-                    let v = Self::decode_dynamic(&entry.val);
+                    let k = Self::decode_dynamic_at(&entry.key, depth + 1);
+                    let v = Self::decode_dynamic_at(&entry.val, depth + 1);
                     if let Value::String(ref k_str) = k {
                         obj.insert(k_str.clone(), v);
                     } else {

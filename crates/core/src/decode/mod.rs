@@ -20,6 +20,8 @@
 //! println!("Decoded {} arguments", decoded.len());
 //! ```
 
+//! (`ScSpecTypeDef`) as it walks; see [`crate::decode::depth`] for the
+//! shared recursion ceiling both paths respect.
 pub mod argument_decoder;
 pub mod auth;
 pub mod auth_address_nonce;
@@ -30,6 +32,7 @@ pub mod contract_error_resolver;
 pub mod cross_contract;
 pub mod decode_context;
 pub mod deepest_error;
+pub mod depth;
 pub mod diagnostic;
 pub mod enum_decoder;
 pub mod event_walker;
@@ -65,6 +68,7 @@ pub use auth_signature::{
 };
 pub use chain_analyzer::{analyze_call_chain, CallChain, ChainAnalyzer, ChainFrame, FrameRole};
 pub use deepest_error::{find_deepest_error, DeepestError, DeepestErrorFinder};
+pub use depth::{DecodeError, MAX_SCVAL_DEPTH};
 pub use enum_decoder::EnumDecoder;
 pub use function_call_decoder::{DecodedArgument, DecodedFunctionCall, FunctionCallDecoder};
 pub use json_to_scval::json_to_scval;
@@ -74,7 +78,9 @@ pub use resource_analyzer::{
     MetricDiagnostic, MetricKind, ResourceDiagnostics, ResourceUsageAnalyzer, TransactionResultMeta,
 };
 pub use return_decoder::ReturnValueDecoder;
-pub use scval_to_json::{scval_to_json, scval_to_json_with_contract_spec, scval_to_json_with_spec};
+pub use scval_to_json::{
+    scval_to_json, scval_to_json_iterative, scval_to_json_with_contract_spec, scval_to_json_with_spec,
+};
 pub use struct_decoder::{StructDecodeReport, StructDecoder};
 pub use walker::{
     walk_diagnostic_events, DiagnosticEventKind, DiagnosticEventWalker, StructuredDiagnosticEvent,

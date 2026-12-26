@@ -5,7 +5,20 @@
 //! Without the spec every value degrades to its generic JSON representation
 //! (e.g., `{"u32": 42}`); with it, primitive numeric types become plain JSON
 //! numbers and user-defined types (structs, enums, unions) become named objects.
+//!
+//! # Recursion ceiling
+//!
+//! The spec-driven walk recurses once per level of *either* tree, and a
+//! hostile contract can declare a spec that nests (or cycles) arbitrarily
+//! deep, so every descent consults [`crate::decode::depth::MAX_SCVAL_DEPTH`].
+//! Crossing the ceiling is classified, not crashed and not silently degraded:
+//! [`RecursiveTypeDecoder::try_decode`] returns
+//! [`crate::decode::depth::DecodeError::DepthLimitExceeded`], and the
+//! infallible [`RecursiveTypeDecoder::decode`] embeds that error's marker in
+//! place of the runaway subtree. See [`crate::decode::depth`] for how the
+//! ceiling is chosen.
 
+use crate::decode::depth::{depth_exceeded, DecodeError};
 use crate::decode::scval_to_json;
 use crate::spec::decoder::{ContractSpec, ContractStructDef};
 use crate::types::report::DiagnosticReport;
@@ -49,10 +62,29 @@ impl RecursiveTypeDecoder {
     ///
     /// When `type_ref` is `None` (no ABI available), falls back to the
     /// generic `scval_to_json` converter which produces verbose but correct output.
+    ///
+    /// Depth failures are surfaced as the classified marker instead of an
+    /// error; use [`RecursiveTypeDecoder::try_decode`] to observe them.
     pub fn decode<'a>(&self, val: &ScVal, type_ref: Option<TypeRef<'a>>) -> Value {
+        self.try_decode(val, type_ref)
+            .unwrap_or_else(|err| err.to_marker())
+    }
+
+    /// Fallible counterpart of [`RecursiveTypeDecoder::decode`].
+    ///
+    /// Returns [`DecodeError::DepthLimitExceeded`] when either the value tree
+    /// or the spec tree nests past [`MAX_SCVAL_DEPTH`], so a hostile payload
+    /// is reported as a classified error rather than crashing the process or
+    /// quietly degrading to generic output.
+    pub fn try_decode<'a>(
+        &self,
+        val: &ScVal,
+        type_ref: Option<TypeRef<'a>>,
+    ) -> Result<Value, DecodeError> {
         let Some(type_ref) = type_ref else {
-            // No type information — use the generic fallback path.
-            return scval_to_json(val, None);
+            // No type information — use the generic fallback path, which is
+            // itself ceiling-guarded and iterative for container nesting.
+            return Ok(scval_to_json(val, None));
         };
         self.decode_type(val, type_ref.type_def, type_ref.contract_spec, 0)
     }
@@ -60,19 +92,20 @@ impl RecursiveTypeDecoder {
     /// Core recursive dispatch — matches the ABI `type_def` to pick the right
     /// decoding strategy for `val`.
     ///
-    /// `depth` guards against pathological specs that could cause unbounded
-    /// recursion (e.g., self-referential custom types).  At depth > 100 we
-    /// give up and fall back to the generic converter rather than stack-overflow.
+    /// Every descent increments `depth`, and the shared ceiling in
+    /// [`crate::decode::depth`] is checked before matching, so neither a
+    /// hostile value tree nor a self-referential spec can drive unbounded
+    /// recursion: the walk stops with a classified
+    /// [`DecodeError::DepthLimitExceeded`] instead.
     fn decode_type(
         &self,
         val: &ScVal,
         type_def: &ScSpecTypeDef,
         contract_spec: Option<&ContractSpec>,
         depth: usize,
-    ) -> Value {
-        // Safety guard: bail out to generic JSON if nesting is unexpectedly deep.
-        if depth > 100 {
-            return scval_to_json(val, None);
+    ) -> Result<Value, DecodeError> {
+        if let Some(err) = depth_exceeded(depth) {
+            return Err(err);
         }
 
         // Convenience closure that recurses with depth + 1 and threads the
@@ -83,45 +116,45 @@ impl RecursiveTypeDecoder {
 
         match type_def {
             // Void is always JSON null regardless of the underlying ScVal.
-            ScSpecTypeDef::Void => Value::Null,
+            ScSpecTypeDef::Void => Ok(Value::Null),
 
             // Val means "any Soroban value" — no richer type info, use generic.
-            ScSpecTypeDef::Val => scval_to_json(val, None),
+            ScSpecTypeDef::Val => Ok(scval_to_json(val, None)),
 
             // Primitive scalar types: extract the inner Rust value directly
             // so the JSON output is a plain number/bool rather than a tagged object.
             ScSpecTypeDef::Bool => match val {
-                ScVal::Bool(v) => json!(v),
-                _ => scval_to_json(val, None),
+                ScVal::Bool(v) => Ok(json!(v)),
+                _ => Ok(scval_to_json(val, None)),
             },
             ScSpecTypeDef::U32 => match val {
-                ScVal::U32(v) => json!(v),
-                _ => scval_to_json(val, None),
+                ScVal::U32(v) => Ok(json!(v)),
+                _ => Ok(scval_to_json(val, None)),
             },
             ScSpecTypeDef::I32 => match val {
-                ScVal::I32(v) => json!(v),
-                _ => scval_to_json(val, None),
+                ScVal::I32(v) => Ok(json!(v)),
+                _ => Ok(scval_to_json(val, None)),
             },
             ScSpecTypeDef::U64 => match val {
-                ScVal::U64(v) => json!(v),
-                _ => scval_to_json(val, None),
+                ScVal::U64(v) => Ok(json!(v)),
+                _ => Ok(scval_to_json(val, None)),
             },
             ScSpecTypeDef::I64 => match val {
-                ScVal::I64(v) => json!(v),
-                _ => scval_to_json(val, None),
+                ScVal::I64(v) => Ok(json!(v)),
+                _ => Ok(scval_to_json(val, None)),
             },
 
             // Timepoint and Duration are stored as u64 internally; unwrap the
             // newtype wrapper so the output is a plain numeric timestamp.
             ScSpecTypeDef::Timepoint => match val {
-                ScVal::Timepoint(v) => json!(v.0),
-                ScVal::U64(v) => json!(v), // Accept raw u64 as a fallback.
-                _ => scval_to_json(val, None),
+                ScVal::Timepoint(v) => Ok(json!(v.0)),
+                ScVal::U64(v) => Ok(json!(v)), // Accept raw u64 as a fallback.
+                _ => Ok(scval_to_json(val, None)),
             },
             ScSpecTypeDef::Duration => match val {
-                ScVal::Duration(v) => json!(v.0),
-                ScVal::U64(v) => json!(v),
-                _ => scval_to_json(val, None),
+                ScVal::Duration(v) => Ok(json!(v.0)),
+                ScVal::U64(v) => Ok(json!(v)),
+                _ => Ok(scval_to_json(val, None)),
             },
 
             // 128/256-bit integers and raw byte/string/address types: the
@@ -129,19 +162,19 @@ impl RecursiveTypeDecoder {
             ScSpecTypeDef::U128
             | ScSpecTypeDef::I128
             | ScSpecTypeDef::U256
-            | ScSpecTypeDef::I256 => scval_to_json(val, None),
+            | ScSpecTypeDef::I256 => Ok(scval_to_json(val, None)),
             ScSpecTypeDef::Bytes
             | ScSpecTypeDef::BytesN(_)
             | ScSpecTypeDef::String
             | ScSpecTypeDef::Symbol
             | ScSpecTypeDef::Address
-            | ScSpecTypeDef::Error => scval_to_json(val, None),
+            | ScSpecTypeDef::Error => Ok(scval_to_json(val, None)),
 
             // Option<T> — Soroban encodes None as Void or an empty Vec,
             // and Some(v) as a single-element Vec [v] or the value directly.
             ScSpecTypeDef::Option(spec) => match val {
-                ScVal::Void => Value::Null,
-                ScVal::Vec(Some(values)) if values.is_empty() => Value::Null,
+                ScVal::Void => Ok(Value::Null),
+                ScVal::Vec(Some(values)) if values.is_empty() => Ok(Value::Null),
                 // Single-element vec wraps the inner Some(v) payload.
                 ScVal::Vec(Some(values)) if values.len() == 1 => {
                     child(&values[0], &spec.value_type)
@@ -158,30 +191,30 @@ impl RecursiveTypeDecoder {
                     let name = match &values[0] {
                         ScVal::Symbol(v) => v.to_string(),
                         ScVal::String(v) => v.to_string(),
-                        _ => return scval_to_json(val, None),
+                        _ => return Ok(scval_to_json(val, None)),
                     };
                     let payload = if name == "Ok" {
-                        child(&values[1], &spec.ok_type)
+                        child(&values[1], &spec.ok_type)?
                     } else if name == "Err" {
-                        child(&values[1], &spec.error_type)
+                        child(&values[1], &spec.error_type)?
                     } else {
                         // Unknown discriminator — fall back to generic.
-                        return scval_to_json(val, None);
+                        return Ok(scval_to_json(val, None));
                     };
-                    json!({ (name): payload })
+                    Ok(json!({ (name): payload }))
                 }
-                _ => scval_to_json(val, None),
+                _ => Ok(scval_to_json(val, None)),
             },
 
             // Vec<T> — decode each element with the homogeneous element type.
             ScSpecTypeDef::Vec(spec) => match val {
-                ScVal::Vec(Some(values)) => Value::Array(
+                ScVal::Vec(Some(values)) => Ok(Value::Array(
                     values
                         .iter()
                         .map(|v| child(v, &spec.element_type))
-                        .collect(),
-                ),
-                _ => scval_to_json(val, None),
+                        .collect::<Result<Vec<_>, _>>()?,
+                )),
+                _ => Ok(scval_to_json(val, None)),
             },
 
             // Map<K, V> — iterate entries and decode each key and value pair.
@@ -194,8 +227,8 @@ impl RecursiveTypeDecoder {
                     let mut object = Map::new();
                     let mut pairs = Vec::new();
                     for entry in entries.iter() {
-                        let key = child(&entry.key, &spec.key_type);
-                        let value = child(&entry.val, &spec.value_type);
+                        let key = child(&entry.key, &spec.key_type)?;
+                        let value = child(&entry.val, &spec.value_type)?;
                         if let Value::String(key) = key {
                             // String key → add directly to the JSON object.
                             object.insert(key, value);
@@ -206,19 +239,19 @@ impl RecursiveTypeDecoder {
                     }
                     if pairs.is_empty() {
                         // All keys were strings — return a clean JSON object.
-                        Value::Object(object)
+                        Ok(Value::Object(object))
                     } else {
                         // Mixed or non-string keys — return array of pairs.
-                        Value::Array(pairs)
+                        Ok(Value::Array(pairs))
                     }
                 }
-                _ => scval_to_json(val, None),
+                _ => Ok(scval_to_json(val, None)),
             },
 
             // Tuple — positionally typed; each element is decoded with its
             // corresponding type from the spec's value_types list.
             ScSpecTypeDef::Tuple(spec) => match val {
-                ScVal::Vec(Some(values)) => Value::Array(
+                ScVal::Vec(Some(values)) => Ok(Value::Array(
                     values
                         .iter()
                         .enumerate()
@@ -227,11 +260,14 @@ impl RecursiveTypeDecoder {
                             // otherwise fall back to generic for extra elements.
                             spec.value_types
                                 .get(i)
-                                .map_or_else(|| scval_to_json(value, None), |td| child(value, td))
+                                .map_or_else(
+                                    || Ok(scval_to_json(value, None)),
+                                    |td| child(value, td),
+                                )
                         })
-                        .collect(),
-                ),
-                _ => scval_to_json(val, None),
+                        .collect::<Result<Vec<_>, _>>()?,
+                )),
+                _ => Ok(scval_to_json(val, None)),
             },
 
             // Udt (User-Defined Type) — look up the type name in the contract spec
@@ -239,19 +275,19 @@ impl RecursiveTypeDecoder {
             ScSpecTypeDef::Udt(spec) => {
                 let Some(contract_spec) = contract_spec else {
                     // No spec available — cannot resolve the UDT; use generic.
-                    return scval_to_json(val, None);
+                    return Ok(scval_to_json(val, None));
                 };
                 let name = spec.name.to_string();
                 // Search structs first, then enums, then unions.
                 if let Some(def) = contract_spec.structs.iter().find(|def| def.name == name) {
                     self.decode_struct(val, def, contract_spec, depth)
                 } else if let Some(def) = contract_spec.enums.iter().find(|def| def.name == name) {
-                    self.decode_enum(val, def)
+                    Ok(self.decode_enum(val, def))
                 } else if let Some(def) = contract_spec.unions.iter().find(|def| def.name == name) {
                     self.decode_union(val, def, contract_spec, depth)
                 } else {
                     // Type name not found in any category — fall back to generic.
-                    scval_to_json(val, None)
+                    Ok(scval_to_json(val, None))
                 }
             }
         }
@@ -265,13 +301,17 @@ impl RecursiveTypeDecoder {
     ///
     /// Both forms are supported; missing fields are emitted as `null` so the
     /// output always contains every field declared in the spec.
+    ///
+    /// Field values are decoded at `depth + 1`, so a spec whose struct fields
+    /// point back at enclosing types (directly or through a cycle) terminates
+    /// at the shared ceiling with a classified error.
     fn decode_struct(
         &self,
         val: &ScVal,
         def: &ContractStructDef,
         spec: &ContractSpec,
         depth: usize,
-    ) -> Value {
+    ) -> Result<Value, DecodeError> {
         let mut object = Map::new();
         match val {
             ScVal::Map(Some(entries)) => {
@@ -290,6 +330,7 @@ impl RecursiveTypeDecoder {
                                     self.decode_type(&entry.val, td, Some(spec), depth + 1)
                                 })
                             })
+                            .transpose()?
                             .unwrap_or(Value::Null),
                     );
                 }
@@ -308,13 +349,14 @@ impl RecursiveTypeDecoder {
                                     .as_ref()
                                     .map(|td| self.decode_type(value, td, Some(spec), depth + 1))
                             })
+                            .transpose()?
                             .unwrap_or(Value::Null),
                     );
                 }
             }
-            _ => return scval_to_json(val, None),
+            _ => return Ok(scval_to_json(val, None)),
         }
-        Value::Object(object)
+        Ok(Value::Object(object))
     }
 
     /// Decode an enum value.
@@ -322,6 +364,8 @@ impl RecursiveTypeDecoder {
     /// Soroban enums are integer-tagged at the wire level (a `u32` discriminant)
     /// but the spec maps each discriminant to a human-readable case name.
     /// Symbols/strings from newer SDK versions are also accepted directly.
+    ///
+    /// Enum decoding never descends, so no depth parameter is needed.
     fn decode_enum(&self, val: &ScVal, def: &crate::spec::decoder::ContractEnumDef) -> Value {
         match val {
             // SDK >= some version serialises enum cases as their symbol name.
@@ -346,30 +390,31 @@ impl RecursiveTypeDecoder {
     /// The variant name is used to look up the case definition in the spec,
     /// which carries the types of the payload elements.  A single-element
     /// payload is unwrapped to a plain `{name: value}` object; multi-element
-    /// payloads use `{name: [v1, v2, …]}`.
+    /// payloads use `{name: [v1, v2, …]}`. Payload elements descend at
+    /// `depth + 1` under the shared ceiling.
     fn decode_union(
         &self,
         val: &ScVal,
         def: &crate::spec::decoder::ContractUnionDef,
         spec: &ContractSpec,
         depth: usize,
-    ) -> Value {
+    ) -> Result<Value, DecodeError> {
         // Unions must be encoded as a Vec.
         let ScVal::Vec(Some(values)) = val else {
-            return scval_to_json(val, None);
+            return Ok(scval_to_json(val, None));
         };
         // The first element is always the variant name discriminator.
         let Some(first) = values.first() else {
-            return scval_to_json(val, None);
+            return Ok(scval_to_json(val, None));
         };
         let name = match first {
             ScVal::Symbol(v) => v.to_string(),
             ScVal::String(v) => v.to_string(),
-            _ => return scval_to_json(val, None),
+            _ => return Ok(scval_to_json(val, None)),
         };
         // Look up the case definition so we know the payload types.
         let Some(case) = def.cases.iter().find(|case| case.name == name) else {
-            return scval_to_json(val, None);
+            return Ok(scval_to_json(val, None));
         };
         if let Some(types) = &case.value_types {
             // Decode each payload element with its corresponding type from the spec.
@@ -378,20 +423,20 @@ impl RecursiveTypeDecoder {
                 .enumerate()
                 .map(|(i, value)| {
                     types.get(i).map_or_else(
-                        || scval_to_json(value, None),
+                        || Ok(scval_to_json(value, None)),
                         |td| self.decode_type(value, td, Some(spec), depth + 1),
                     )
                 })
-                .collect();
+                .collect::<Result<Vec<_>, _>>()?;
             // Unwrap single-element payloads for a cleaner JSON representation.
             if payload.len() == 1 {
-                json!({ (name): payload[0] })
+                Ok(json!({ (name): payload[0] }))
             } else {
-                json!({ (name): payload })
+                Ok(json!({ (name): payload }))
             }
         } else {
             // Unit variant — no payload, just emit the name as a string.
-            json!(name)
+            Ok(json!(name))
         }
     }
 }
@@ -399,11 +444,14 @@ impl RecursiveTypeDecoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::decode::depth::MAX_SCVAL_DEPTH as CEILING;
     use crate::spec::decoder::{
         ContractEnumCase, ContractEnumDef, ContractSpec, ContractStructDef, ContractStructField,
     };
     use serde_json::json;
-    use stellar_xdr::curr::{ScMapEntry, ScSpecTypeTuple, ScSpecTypeUdt, ScSymbol, StringM};
+    use stellar_xdr::curr::{
+        ScSpecTypeTuple, ScSpecTypeUdt, ScSpecTypeVec, ScSymbol, StringM,
+    };
 
     fn symbol(value: &str) -> ScVal {
         ScVal::Symbol(ScSymbol(
@@ -415,7 +463,7 @@ mod tests {
         ScVal::Map(Some(
             entries
                 .into_iter()
-                .map(|(key, val)| ScMapEntry {
+                .map(|(key, val)| stellar_xdr::curr::ScMapEntry {
                     key: symbol(key),
                     val,
                 })
@@ -423,6 +471,61 @@ mod tests {
                 .try_into()
                 .unwrap(),
         ))
+    }
+
+    fn single_vec(inner: ScVal) -> ScVal {
+        ScVal::Vec(Some(vec![inner].try_into().unwrap()))
+    }
+
+    /// Chains `levels` nested `Vec<Vec<…U32>>` specs and matching values.
+    fn nested_vec_fixture(levels: usize) -> (ScSpecTypeDef, ScVal) {
+        let mut type_def = ScSpecTypeDef::U32;
+        let mut value = ScVal::U32(7);
+        for _ in 0..levels {
+            type_def = ScSpecTypeDef::Vec(Box::new(ScSpecTypeVec {
+                element_type: Box::new(type_def),
+            }));
+            value = single_vec(value);
+        }
+        (type_def, value)
+    }
+
+    /// Spec declaring `Node { next: Node }`, which references itself.
+    fn self_referential_spec() -> ContractSpec {
+        ContractSpec {
+            errors: vec![],
+            functions: vec![],
+            structs: vec![ContractStructDef {
+                name: "Node".to_string(),
+                fields: vec![ContractStructField {
+                    name: "next".to_string(),
+                    type_name: "Node".to_string(),
+                    doc: None,
+                    type_def: Some(ScSpecTypeDef::Udt(ScSpecTypeUdt {
+                        name: "Node".try_into().unwrap(),
+                    })),
+                }],
+                doc: None,
+            }],
+            name: None,
+            version: None,
+            metadata: crate::spec::metadata::ContractMetadata::default(),
+            enums: vec![],
+            unions: vec![],
+        }
+    }
+
+    fn empty_spec() -> ContractSpec {
+        ContractSpec {
+            errors: vec![],
+            functions: vec![],
+            structs: vec![],
+            name: None,
+            version: None,
+            metadata: crate::spec::metadata::ContractMetadata::default(),
+            enums: vec![],
+            unions: vec![],
+        }
     }
 
     #[test]
@@ -483,6 +586,7 @@ mod tests {
             unions: vec![],
             name: None,
             version: None,
+            metadata: crate::spec::metadata::ContractMetadata::default(),
         };
         let value = map(vec![(
             "inner",
@@ -507,14 +611,139 @@ mod tests {
     }
 
     #[test]
+    fn values_nested_just_under_the_ceiling_decode_fully() {
+        // One level per spec/value nesting step: the walk stays inside the
+        // ceiling and the deepest leaf still renders with its type.
+        let (type_def, value) = nested_vec_fixture(CEILING - 1);
+        let spec = empty_spec();
+
+        let decoded = RecursiveTypeDecoder::new().decode(
+            &value,
+            Some(TypeRef::new(&type_def, Some(&spec))),
+        );
+
+        let mut node = &decoded;
+        for _ in 0..(CEILING - 1) {
+            node = &node[0];
+        }
+        assert_eq!(node, &json!(7), "the innermost leaf must survive decoding");
+    }
+
+    #[test]
+    fn values_nested_past_the_ceiling_return_a_classified_error() {
+        let (type_def, value) = nested_vec_fixture(CEILING + 5);
+        let spec = empty_spec();
+        let decoder = RecursiveTypeDecoder::new();
+
+        let result = decoder.try_decode(&value, Some(TypeRef::new(&type_def, Some(&spec))));
+        assert_eq!(
+            result,
+            Err(DecodeError::DepthLimitExceeded {
+                depth: CEILING + 1,
+                limit: CEILING,
+            })
+        );
+
+        // The infallible entry point must degrade to the classified marker,
+        // never to a crash and never to silently re-walking the subtree.
+        let decoded = decoder.decode(&value, Some(TypeRef::new(&type_def, Some(&spec))));
+        let mut node = &decoded;
+        for _ in 0..CEILING {
+            node = &node[0];
+        }
+        // The element rendered for level CEILING + 1 is the classified marker.
+        let marker = &node[0];
+        assert_eq!(marker["__truncated__"], json!(true));
+        assert_eq!(
+            marker["decode_error"]["kind"],
+            json!("DepthLimitExceeded")
+        );
+        assert_eq!(marker["decode_error"]["limit"], json!(CEILING));
+    }
+
+    #[test]
+    fn self_referential_spec_cycles_terminate_with_the_classified_error() {
+        // `Node { next: Node }` plus a value chain longer than the ceiling is
+        // the pathological spec: without the depth guard this walk would
+        // recurse until the thread stack is exhausted.
+        let spec = self_referential_spec();
+        let node = ScSpecTypeDef::Udt(ScSpecTypeUdt {
+            name: "Node".try_into().unwrap(),
+        });
+        let mut value = map(vec![("next", ScVal::Void)]);
+        for _ in 0..(CEILING + 10) {
+            value = map(vec![("next", value)]);
+        }
+        let decoder = RecursiveTypeDecoder::new();
+
+        let result = decoder.try_decode(&value, Some(TypeRef::new(&node, Some(&spec))));
+        assert!(matches!(
+            result,
+            Err(DecodeError::DepthLimitExceeded { .. })
+        ));
+
+        let decoded = decoder.decode(&value, Some(TypeRef::new(&node, Some(&spec))));
+        let mut node_json = &decoded;
+        for _ in 0..CEILING {
+            node_json = &node_json["next"];
+        }
+        // The field rendered for level CEILING + 1 is the classified marker.
+        assert_eq!(
+            node_json["next"]["decode_error"]["kind"],
+            json!("DepthLimitExceeded")
+        );
+    }
+
+    #[test]
+    fn union_payloads_descend_under_the_shared_ceiling() {
+        let payload_type = ScSpecTypeDef::Vec(Box::new(ScSpecTypeVec {
+            element_type: Box::new(ScSpecTypeDef::U32),
+        }));
+        let spec = ContractSpec {
+            errors: vec![],
+            functions: vec![],
+            structs: vec![],
+            enums: vec![],
+            unions: vec![crate::spec::decoder::ContractUnionDef {
+                name: "Shape".to_string(),
+                cases: vec![crate::spec::decoder::ContractUnionCase {
+                    name: "Sizes".to_string(),
+                    value_types: Some(vec![payload_type]),
+                    fields: None,
+                    doc: None,
+                }],
+                doc: None,
+            }],
+            name: None,
+            version: None,
+            metadata: crate::spec::metadata::ContractMetadata::default(),
+        };
+        let shape = ScSpecTypeDef::Udt(ScSpecTypeUdt {
+            name: "Shape".try_into().unwrap(),
+        });
+        let value = ScVal::Vec(Some(
+            vec![
+                symbol("Sizes"),
+                ScVal::Vec(Some(
+                    vec![ScVal::U32(1), ScVal::U32(2)].try_into().unwrap(),
+                )),
+            ]
+            .try_into()
+            .unwrap(),
+        ));
+
+        let decoded = RecursiveTypeDecoder::new()
+            .decode(&value, Some(TypeRef::new(&shape, Some(&spec))));
+        assert_eq!(decoded, json!({ "Sizes": [1, 2] }));
+    }
+
+    #[test]
     fn test_deeply_nested_contract_calls_3_plus_levels() {
-        use stellar_xdr::curr::{ContractEvent, ContractEventBody, ContractEventType, ExtensionPoint, Hash, ScVec, StringM};
+        use stellar_xdr::curr::{ContractEvent, ContractEventType, ExtensionPoint, Hash, ScVec};
 
         fn make_event(contract: [u8; 32], topic_strings: &[&str]) -> DiagnosticEvent {
-            let topics: Vec<ScVal> = topic_strings
-                .iter()
-                .map(|t| symbol(t))
-                .collect();
+            let topics: Vec<ScVal> =
+                topic_strings.iter().map(|t| symbol(t)).collect();
             DiagnosticEvent {
                 in_successful_contract_call: true,
                 event: ContractEvent {
@@ -586,12 +815,16 @@ fn topic_to_string(val: &ScVal) -> Option<String> {
 
 /// Recursively decode diagnostic events for nested contract calls (A -> B -> C -> D),
 /// building a hierarchical tree of DiagnosticReports with `call_depth` indicators.
+///
+/// The call-frame stack is maintained explicitly (`stack`), so the number of
+/// nested contract calls is bounded by the event list, never by the native
+/// stack.
 pub fn decode_nested_contract_calls(
     events: &[DiagnosticEvent],
     base_report: Option<DiagnosticReport>,
 ) -> DiagnosticReport {
     let mut root = base_report.unwrap_or_else(|| {
-        DiagnosticReport::new("Contract", 0, "RootInvocation", "Root transaction invocation")
+        DiagnosticReport::new("Contract", 0, "Root Invocation", "Root transaction invocation")
     });
     root.call_depth = Some(0);
 
