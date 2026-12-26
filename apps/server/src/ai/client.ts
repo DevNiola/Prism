@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { config } from "../config";
 import {
   fingerprint,
@@ -20,8 +19,11 @@ import {
   estimateTokens,
   sanitizeUserInput,
 } from "./prompts";
+import {
+  AIResponseValidationError,
+  parseAIExplanationForClient,
+} from "./schema";
 import type { AIExplanation } from "./types";
-
 // ---------------------------------------------------------------------------
 // Provider-agnostic AI API call
 // ---------------------------------------------------------------------------
@@ -91,17 +93,12 @@ async function callLLM(reportJson: string): Promise<ChatCompletion> {
       throw new Error("AI provider returned an empty response.");
     }
 
-    const parsed = JSON.parse(raw) as {
-      summary?: string;
-      detailed_explanation?: string;
-      suggested_fixes?: string[];
-    };
+    const validated = parseAIExplanationForClient(raw);
 
     return {
-      summary: parsed.summary ?? "Unable to summarize.",
-      detailed_explanation:
-        parsed.detailed_explanation ?? "No detailed explanation provided.",
-      suggested_fixes: parsed.suggested_fixes ?? [],
+      summary: validated.summary,
+      detailed_explanation: validated.detailed_explanation,
+      suggested_fixes: validated.suggested_fixes,
       tokens_used: data.usage?.total_tokens ?? estimateTokens(raw),
     };
   } finally {
@@ -116,9 +113,9 @@ async function callLLM(reportJson: string): Promise<ChatCompletion> {
 /**
  * Streaming variant of the AI explain pipeline.
  *
- * Calls the LLM with `stream: true` and yields plain-text content chunks as
- * they arrive from the upstream SSE feed. No caching or deduplication is
- * applied to streaming responses.
+ * Calls the LLM with `stream: true`, then yields the complete validated JSON
+ * payload only after the upstream stream has finished. No caching or
+ * deduplication is applied to streaming responses.
  *
  * Token budget is enforced before the request starts and usage is recorded
  * (via `estimateTokens`) when the stream ends.
@@ -128,6 +125,9 @@ async function callLLM(reportJson: string): Promise<ChatCompletion> {
  * @param network     Network identifier.
  * @param signal      Optional AbortSignal so the caller can cancel mid-stream.
  */
+/** Hard bound on streamed content so a hostile upstream cannot stream forever. */
+const MAX_STREAMED_CHARACTERS = 16_000;
+
 export async function* explainErrorStream(
   reportJson: string,
   txHash: string,
@@ -170,6 +170,7 @@ export async function* explainErrorStream(
         max_tokens: maxTokensPerRequest,
         temperature,
         stream: true,
+        response_format: { type: "json_object" },
         messages: [
           { role: "system", content: SYSTEM_PROMPT },
           { role: "user", content: buildUserPrompt(reportJson) },
@@ -191,37 +192,62 @@ export async function* explainErrorStream(
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
+    let streamDone = false;
 
-    while (true) {
+    const consumeLine = (line: string): void => {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith("data:")) return;
+
+      const dataStr = trimmed.slice(5).trim();
+      if (dataStr === "[DONE]") {
+        streamDone = true;
+        return;
+      }
+
+      let parsed: { choices?: { delta?: { content?: string } }[] };
+      try {
+        parsed = JSON.parse(dataStr) as {
+          choices?: { delta?: { content?: string } }[];
+        };
+      } catch {
+        throw new AIResponseValidationError([
+          "payload: streamed response contained malformed JSON events",
+        ]);
+      }
+
+      const content = parsed.choices?.[0]?.delta?.content;
+      if (!content) return;
+
+      accumulatedContent += content;
+      if (accumulatedContent.length > MAX_STREAMED_CHARACTERS) {
+        throw new AIResponseValidationError([
+          `payload: streamed response exceeded the ${MAX_STREAMED_CHARACTERS}-character limit`,
+        ]);
+      }
+    };
+
+    while (!streamDone) {
       const { done, value } = await reader.read();
-      if (done) break;
+      if (done) {
+        if (buffer.trim()) consumeLine(buffer);
+        break;
+      }
 
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split("\n");
-      // Keep the last (potentially incomplete) line in the buffer
       buffer = lines.pop() ?? "";
 
       for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed.startsWith("data:")) continue;
-
-        const dataStr = trimmed.slice(5).trim();
-        if (dataStr === "[DONE]") return;
-
-        try {
-          const parsed = JSON.parse(dataStr) as {
-            choices?: { delta?: { content?: string } }[];
-          };
-          const content = parsed.choices?.[0]?.delta?.content;
-          if (content) {
-            accumulatedContent += content;
-            yield content;
-          }
-        } catch {
-          // Malformed SSE data line — skip silently
-        }
+        consumeLine(line);
+        if (streamDone) break;
       }
     }
+
+    if (accumulatedContent.length === 0) {
+      throw new AIResponseValidationError(["payload: streamed response was empty"]);
+    }
+
+    yield JSON.stringify(parseAIExplanationForClient(accumulatedContent));
   } finally {
     clearTimeout(timer);
     const tokensUsed = estimateTokens(accumulatedContent);
@@ -259,7 +285,7 @@ export async function explainError(
   const cached = await getCache("explain", fp);
   if (cached) {
     const parsed = JSON.parse(cached) as AIExplanation;
-    return { ...parsed, cached: true };
+    return { ...parsed, cached: true, source: parsed.source ?? "ai" };
   }
 
   // 2. Dedup — is there already an in-flight request for this fingerprint?
@@ -270,7 +296,12 @@ export async function explainError(
     const coalesced = await waitForResult(fp);
     if (coalesced) {
       const parsed = JSON.parse(coalesced) as AIExplanation;
-      return { ...parsed, cached: true, request_id: dedup.requestId };
+      return {
+        ...parsed,
+        cached: true,
+        request_id: dedup.requestId,
+        source: parsed.source ?? "ai",
+      };
     }
     // Fallback: the original timed out — treat this as a fresh request
   }
@@ -292,6 +323,7 @@ export async function explainError(
       tokens_used: result.tokens_used,
       cached: false,
       request_id: dedup.requestId,
+      source: "ai",
     };
 
     // 6. Record token usage

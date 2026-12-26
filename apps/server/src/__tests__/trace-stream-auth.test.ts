@@ -6,7 +6,9 @@ import WebSocket from "ws";
 // ---------------------------------------------------------------------------
 // Mock SessionStore so tests run without a real Redis connection
 // ---------------------------------------------------------------------------
-const mockVerifyToken = vi.fn<[string, string], Promise<boolean>>();
+const mockVerifyToken = vi.fn(
+  async (_sessionId: string, _token: string): Promise<boolean> => false,
+);
 
 vi.mock("../session-store", () => {
   return {

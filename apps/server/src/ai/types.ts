@@ -16,6 +16,12 @@ export interface AIExplanation {
 
   /** Unique identifier for this request (matches dedup fingerprint on cache hit). */
   request_id: string;
+
+  /** Where the explanation came from — AI provider or the local fallback path. */
+  source?: "ai" | "fallback";
+
+  /** Why the fallback path was used (absent for AI responses). */
+  fallback_reason?: string;
 }
 
 export interface AIRequestMeta {

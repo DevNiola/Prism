@@ -1,12 +1,8 @@
-export const ALLOWED_NETWORKS = [
-  "mainnet",
-  "testnet",
-  "futurenet",
-  "standalone",
-  "local",
-] as const;
+import { ALLOWED_NETWORKS } from "./schemas";
+import type { AllowedNetwork } from "./schemas";
 
-export type AllowedNetwork = typeof ALLOWED_NETWORKS[number];
+export { ALLOWED_NETWORKS, networkEnum } from "./schemas";
+export type { AllowedNetwork } from "./schemas";
 
 export interface ReplayInput {
   txHash: string;
@@ -33,6 +29,7 @@ export function sanitizeString(val: unknown): string {
     return "";
   }
   // Remove control characters (except common whitespace) and trim
+  // eslint-disable-next-line no-control-regex -- the character class is intentional
   return val.replace(/[\x00-\x1F\x7F]/g, "").trim();
 }
 

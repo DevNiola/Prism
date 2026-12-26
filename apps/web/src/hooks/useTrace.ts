@@ -4,8 +4,6 @@ import { useSessionStore } from "@/store/session";
 
 import type { DiagnosticEventEntry } from "@/lib/types";
 
-import type { DiagnosticEventEntry } from "@/lib/types";
-
 export type TracePhase =
   | "idle"
   | "fetching"
@@ -36,7 +34,6 @@ export interface TraceData {
   state_diff: any[];
   diagnostic_events?: DiagnosticEventEntry[];
   completed: boolean;
-  diagnostic_events?: DiagnosticEventEntry[];
   error?: string;
 }
 
@@ -170,7 +167,7 @@ export function useTrace(wsUrl?: string) {
       });
       updatePhase("decoding");
     },
-    onTraceCompleted: () => {
+    onTraceCompleted: (data) => {
       if (!activeHash.current) return;
       activeHash.current = null;
       setTrace((prev) => {

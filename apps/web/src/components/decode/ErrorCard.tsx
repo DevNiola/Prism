@@ -39,6 +39,22 @@ function saveExpandedPref(value: boolean): void {
   }
 }
 
+export function ErrorCardSkeleton() {
+  return (
+    <div
+      className="animate-pulse rounded-lg border border-slate-800 bg-slate-900/60 p-6"
+      aria-hidden="true"
+      data-testid="error-card-skeleton"
+    >
+      <div className="h-6 w-1/3 rounded bg-slate-800" />
+      <div className="mt-4 h-4 w-2/3 rounded bg-slate-800" />
+      <div className="mt-2 h-4 w-1/2 rounded bg-slate-800" />
+      <div className="mt-6 h-24 w-full rounded bg-slate-800/70" />
+    </div>
+  );
+}
+
+
 export default function ErrorCard({ report }: ErrorCardProps) {
   const meta = getSeverityMeta(report.severity);
   const SeverityIcon = meta.Icon;

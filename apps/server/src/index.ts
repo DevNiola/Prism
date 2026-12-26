@@ -65,14 +65,15 @@ server.addHook("onRequest", async (request) => {
 // ---------------------------------------------------------------------------
 // Global Error Handler: normalized envelope, no stack leaks in production
 // ---------------------------------------------------------------------------
-server.setErrorHandler((error, request, reply) => {
+server.setErrorHandler((error: unknown, request, reply) => {
   const isProduction = process.env.NODE_ENV === "production";
+  const err = error as Error & { statusCode?: number; validation?: unknown };
 
   // Determine status code
   const statusCode =
-    typeof (error as any).statusCode === "number"
-      ? (error as any).statusCode
-      : error.validation
+    typeof err.statusCode === "number"
+      ? err.statusCode
+      : err.validation
       ? 400
       : 500;
 
@@ -93,7 +94,7 @@ server.setErrorHandler((error, request, reply) => {
   const message =
     statusCode >= 500 && isProduction
       ? "An unexpected error occurred. Please try again later."
-      : error.message || errorLabel;
+      : err.message || errorLabel;
 
   // Log with appropriate level and request_id
   const logMeta: Record<string, unknown> = {
@@ -103,7 +104,7 @@ server.setErrorHandler((error, request, reply) => {
     url: request.url,
   };
   if (!isProduction) {
-    logMeta.stack = error.stack;
+    logMeta.stack = err.stack;
   }
 
   if (statusCode >= 500) {

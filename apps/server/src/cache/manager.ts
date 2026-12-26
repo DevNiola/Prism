@@ -1,5 +1,5 @@
 import type { CacheEntryType } from "../ai/types";
-import { cacheSet, cacheGet, cacheDel, scanKeys } from "../redis";
+import { cacheSet, cacheGet, cacheDel, scanKeys, acquireLock } from "../redis";
 import { PROMPT_VERSION_HASH } from "../ai/prompts";
 import { config } from "../config";
 import { cacheHitsTotal, cacheMissesTotal } from "../metrics";
@@ -43,6 +43,8 @@ export interface CacheStats {
   misses: number;
   sets: number;
   invalidations: number;
+  /** Requests that waited on an in-flight compute instead of duplicating it. */
+  stampedesAvoided: number;
 }
 
 let stats: CacheStats = {
@@ -50,6 +52,7 @@ let stats: CacheStats = {
   misses: 0,
   sets: 0,
   invalidations: 0,
+  stampedesAvoided: 0,
 };
 
 export function getCacheStats(): CacheStats {
@@ -75,6 +78,7 @@ export function resetCacheStats(): void {
     misses: 0,
     sets: 0,
     invalidations: 0,
+    stampedesAvoided: 0,
   };
 }
 
@@ -191,3 +195,58 @@ export async function clearAll(): Promise<number> {
   stats.invalidations += count;
   return count;
 }
+
+// ---------------------------------------------------------------------------
+// Stampede protection (single-flight compute)
+// ---------------------------------------------------------------------------
+
+/** How long a losing racer waits for the winner's cached value (ms). */
+const SINGLE_FLIGHT_WAIT_MS = 2_000;
+const SINGLE_FLIGHT_POLL_MS = 50;
+
+/**
+ * Read-through helper with single-flight semantics.
+ *
+ * - Cache hit → return the cached value immediately.
+ * - Cache miss → try to take a short-lived compute lock.  The lock winner
+ *   runs `compute`, stores the result, and releases the lock.  Losers poll
+ *   the cache for the winner's value instead of duplicating the work.
+ */
+export async function getOrFetchWithLock(
+  type: CacheEntryType,
+  fingerprint: string,
+  compute: () => Promise<string>,
+): Promise<string> {
+  const cached = await getCache(type, fingerprint);
+  if (cached !== null) {
+    return cached;
+  }
+
+  const lockKey = `grat:cache:lock:${type}:${PROMPT_VERSION_HASH}:${fingerprint}`;
+  const lockValue = `${type}:${fingerprint}:${Date.now()}`;
+  const acquired = await acquireLock(lockKey, lockValue, SINGLE_FLIGHT_WAIT_MS);
+
+  if (!acquired) {
+    stats.stampedesAvoided++;
+    const deadline = Date.now() + SINGLE_FLIGHT_WAIT_MS;
+    while (Date.now() < deadline) {
+      const winnerValue = await cacheGet(cacheKey(type, fingerprint));
+      if (winnerValue !== null) {
+        stats.hits++;
+        cacheHitsTotal.inc();
+        return winnerValue;
+      }
+      await new Promise((resolve) => setTimeout(resolve, SINGLE_FLIGHT_POLL_MS));
+    }
+    // No winner showed up in time — fall through and compute ourselves.
+  }
+
+  try {
+    const value = await compute();
+    await setCache(type, fingerprint, value);
+    return value;
+  } finally {
+    await cacheDel(lockKey);
+  }
+}
+

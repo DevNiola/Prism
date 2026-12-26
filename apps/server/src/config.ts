@@ -24,6 +24,12 @@ export interface ServerConfig {
   logLevel: string;
   /** How long (seconds) a session key survives in Redis without activity. */
   sessionTtl: number;
+  /** HMAC secret used to sign session JWTs. */
+  jwtSecret: string;
+  /** Development escape hatch that disables session JWT verification. */
+  disableSessionAuth: boolean;
+  /** Graceful shutdown deadline (ms) for draining in-flight work. */
+  gracefulShutdownTimeoutMs: number;
   ai: {
     apiKey: string;
     apiBaseUrl: string;
