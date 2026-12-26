@@ -1,3 +1,10 @@
+# [1.8.0](https://github.com/DevNiola/Prism/compare/v1.7.0...v1.8.0) (2026-12-26)
+
+
+### Features
+
+* **decode:** reconstruct cross-operation causal chains in multi-op reports ([115a97a](https://github.com/DevNiola/Prism/commit/115a97aa596675d50531eb82a2c608f79c121839))
+
 # [1.7.0](https://github.com/DevNiola/Prism/compare/v1.6.0...v1.7.0) (2026-11-26)
 
 
