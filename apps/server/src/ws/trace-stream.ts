@@ -1,5 +1,7 @@
 import { WebSocketServer, WebSocket } from "ws";
 import { logger } from "../logger";
+import { budgetWarningEmitter } from "../budget";
+import type { BudgetAlertEvent } from "../budget";
 
 export interface TraceStreamMessage {
   type:
@@ -37,6 +39,16 @@ export function broadcastTraceMessage(message: TraceStreamMessage): number {
 
 export function createTraceStream(port: number) {
   wss = new WebSocketServer({ port });
+
+  // Broadcast budget_alert events to all connected clients.
+  budgetWarningEmitter.on("budget_alert", (event: BudgetAlertEvent) => {
+    const message = JSON.stringify({ type: "budget_alert", ...event });
+    for (const client of wss.clients) {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(message);
+      }
+    }
+  });
 
   wss.on("connection", (ws: WebSocket) => {
     activeConnections.add(ws);

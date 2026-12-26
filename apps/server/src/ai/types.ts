@@ -56,3 +56,26 @@ export interface BudgetStatus {
 }
 
 export type CacheEntryType = "decode" | "profile" | "explain";
+
+/** Emitted by BudgetTracker when consumption crosses a configured threshold. */
+export interface BudgetAlertEvent {
+  /** The session (or tx hash) this alert belongs to. */
+  sessionId: string;
+  /** The fractional threshold that was crossed, e.g. 0.5, 0.75, 0.9. */
+  threshold: number;
+  /** Current accumulated cost for this session. */
+  consumed: number;
+  /** Maximum cost allowed for this session. */
+  limit: number;
+  /** consumed / limit * 100, rounded to two decimal places. */
+  percentage: number;
+}
+
+/** Returned by BudgetTracker.getSessionStatus(). */
+export interface SessionBudgetStatus {
+  consumed: number;
+  limit: number;
+  percentage: number;
+  /** Thresholds (as "50%", "75%", …) that have already fired for this session. */
+  activeAlerts: string[];
+}

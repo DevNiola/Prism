@@ -357,3 +357,159 @@ describe("Budget — concurrent tracking", () => {
     expect(status.allowed).toBe(false);
   });
 });
+
+// ---------------------------------------------------------------------------
+// BudgetTracker — threshold alerting
+// ---------------------------------------------------------------------------
+import { BudgetTracker } from "../budget";
+import type { BudgetAlertEvent } from "../budget";
+
+describe("BudgetTracker — threshold alerting", () => {
+  it("emits budget_alert when consumption crosses 50% threshold", () => {
+    const tracker = new BudgetTracker({ limit: 1000, thresholds: [0.5, 0.75, 0.9] });
+    const alerts: BudgetAlertEvent[] = [];
+    tracker.on("budget_alert", (e: BudgetAlertEvent) => alerts.push(e));
+
+    tracker.record("session-1", 499); // 49.9% — no alert
+    expect(alerts).toHaveLength(0);
+
+    tracker.record("session-1", 2); // 50.1% — crosses 50%
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0].sessionId).toBe("session-1");
+    expect(alerts[0].threshold).toBe(0.5);
+    expect(alerts[0].consumed).toBe(501);
+    expect(alerts[0].limit).toBe(1000);
+    expect(alerts[0].percentage).toBeCloseTo(50.1, 1);
+  });
+
+  it("emits alerts at 75% and 90% when those thresholds are crossed", () => {
+    const tracker = new BudgetTracker({ limit: 1000, thresholds: [0.5, 0.75, 0.9] });
+    const thresholdsSeen: number[] = [];
+    tracker.on("budget_alert", (e: BudgetAlertEvent) => thresholdsSeen.push(e.threshold));
+
+    tracker.record("session-2", 760); // crosses 50% and 75% at once
+    expect(thresholdsSeen).toEqual([0.5, 0.75]);
+
+    tracker.record("session-2", 140); // crosses 90%
+    expect(thresholdsSeen).toEqual([0.5, 0.75, 0.9]);
+  });
+
+  it("does not emit duplicate alerts for the same threshold", () => {
+    const tracker = new BudgetTracker({ limit: 1000, thresholds: [0.5] });
+    const alerts: BudgetAlertEvent[] = [];
+    tracker.on("budget_alert", (e: BudgetAlertEvent) => alerts.push(e));
+
+    tracker.record("session-3", 600); // crosses 50%
+    tracker.record("session-3", 100); // still above 50% — no second alert
+    tracker.record("session-3", 200); // still above 50% — no third alert
+
+    expect(alerts).toHaveLength(1);
+  });
+
+  it("tracks thresholds independently per session", () => {
+    const tracker = new BudgetTracker({ limit: 1000, thresholds: [0.5] });
+    const sessionsAlerted = new Set<string>();
+    tracker.on("budget_alert", (e: BudgetAlertEvent) => sessionsAlerted.add(e.sessionId));
+
+    tracker.record("alpha", 600);
+    tracker.record("beta", 300); // under 50%
+
+    expect(sessionsAlerted.has("alpha")).toBe(true);
+    expect(sessionsAlerted.has("beta")).toBe(false);
+  });
+
+  it("alert event carries all required fields", () => {
+    const tracker = new BudgetTracker({ limit: 200, thresholds: [0.5] });
+    let captured: BudgetAlertEvent | null = null;
+    tracker.on("budget_alert", (e: BudgetAlertEvent) => { captured = e; });
+
+    tracker.record("sess-x", 110);
+
+    expect(captured).not.toBeNull();
+    expect(captured!.sessionId).toBe("sess-x");
+    expect(captured!.threshold).toBe(0.5);
+    expect(captured!.consumed).toBe(110);
+    expect(captured!.limit).toBe(200);
+    expect(captured!.percentage).toBe(55);
+  });
+
+  it("throws RangeError for negative cost", () => {
+    const tracker = new BudgetTracker({ limit: 1000 });
+    expect(() => tracker.record("s", -1)).toThrow(RangeError);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// BudgetTracker — getSessionStatus
+// ---------------------------------------------------------------------------
+describe("BudgetTracker — getSessionStatus", () => {
+  it("returns zeroed status for an unknown session", () => {
+    const tracker = new BudgetTracker({ limit: 500 });
+    const status = tracker.getSessionStatus("unknown");
+    expect(status.consumed).toBe(0);
+    expect(status.limit).toBe(500);
+    expect(status.percentage).toBe(0);
+    expect(status.activeAlerts).toEqual([]);
+  });
+
+  it("reflects accumulated cost and fired thresholds", () => {
+    const tracker = new BudgetTracker({ limit: 1000, thresholds: [0.5, 0.75, 0.9] });
+    tracker.record("my-session", 800); // crosses 50% and 75%
+
+    const status = tracker.getSessionStatus("my-session");
+    expect(status.consumed).toBe(800);
+    expect(status.limit).toBe(1000);
+    expect(status.percentage).toBe(80);
+    expect(status.activeAlerts).toContain("50%");
+    expect(status.activeAlerts).toContain("75%");
+    expect(status.activeAlerts).not.toContain("90%");
+  });
+
+  it("activeAlerts uses human-readable percentage strings", () => {
+    const tracker = new BudgetTracker({ limit: 100, thresholds: [0.5, 0.75, 0.9] });
+    tracker.record("s", 95);
+    const { activeAlerts } = tracker.getSessionStatus("s");
+    expect(activeAlerts).toEqual(["50%", "75%", "90%"]);
+  });
+
+  it("clearSession resets status", () => {
+    const tracker = new BudgetTracker({ limit: 1000, thresholds: [0.5] });
+    tracker.record("temp", 600);
+    tracker.clearSession("temp");
+
+    const status = tracker.getSessionStatus("temp");
+    expect(status.consumed).toBe(0);
+    expect(status.activeAlerts).toEqual([]);
+  });
+
+  it("clearAll resets every session", () => {
+    const tracker = new BudgetTracker({ limit: 1000, thresholds: [0.5] });
+    tracker.record("a", 600);
+    tracker.record("b", 700);
+    tracker.clearAll();
+
+    expect(tracker.getSessionStatus("a").consumed).toBe(0);
+    expect(tracker.getSessionStatus("b").consumed).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// BudgetTracker — budgetWarningEmitter forwarding
+// ---------------------------------------------------------------------------
+import { budgetWarningEmitter } from "../budget";
+
+describe("BudgetTracker — budgetWarningEmitter forwarding", () => {
+  it("budget_alert is also emitted on the shared budgetWarningEmitter", () => {
+    const tracker = new BudgetTracker({ limit: 100, thresholds: [0.5] });
+    const received: BudgetAlertEvent[] = [];
+    const handler = (e: BudgetAlertEvent) => received.push(e);
+    budgetWarningEmitter.on("budget_alert", handler);
+
+    tracker.record("shared-sess", 55);
+
+    budgetWarningEmitter.off("budget_alert", handler);
+
+    expect(received).toHaveLength(1);
+    expect(received[0].sessionId).toBe("shared-sess");
+  });
+});

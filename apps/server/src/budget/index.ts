@@ -16,3 +16,4 @@ export {
   BudgetWarningError,
   ConcurrencyLimitError,
 } from "./errors";
+export type { BudgetAlertEvent, SessionBudgetStatus } from "../ai/types";
