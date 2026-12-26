@@ -1,3 +1,15 @@
+# [1.10.0](https://github.com/DevNiola/Prism/compare/v1.9.0...v1.10.0) (2026-12-26)
+
+
+### Bug Fixes
+
+* **server:** measure dependency latency after awaiting probe check ([6b83a55](https://github.com/DevNiola/Prism/commit/6b83a5589816a6eb0e3d0ae3d236ee161bb36cc1))
+
+
+### Features
+
+* **server:** split liveness and readiness health probes with caching and k8s manifests ([#685](https://github.com/DevNiola/Prism/issues/685)) ([3dd19c1](https://github.com/DevNiola/Prism/commit/3dd19c17d6114498e8441a9f27b4882dd9b522ca))
+
 # [1.9.0](https://github.com/DevNiola/Prism/compare/v1.8.0...v1.9.0) (2026-12-26)
 
 
