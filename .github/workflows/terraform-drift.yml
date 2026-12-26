@@ -15,9 +15,71 @@ permissions:
   issues: write
 
 jobs:
+  lint:
+    name: Format / Validate / Lint
+    runs-on: ubuntu-latest
+
+    env:
+      TF_DIR: deploy/terraform
+      TF_VERSION: "1.9.0"
+      TFLINT_VERSION: "v0.55.0"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Terraform fmt check
+        working-directory: ${{ env.TF_DIR }}
+        run: |
+          echo "::group::terraform fmt -check -recursive"
+          terraform fmt -check -recursive
+          echo "::endgroup::"
+
+      - name: Terraform init (for validate)
+        working-directory: ${{ env.TF_DIR }}
+        run: terraform init -backend=false -input=false
+
+      - name: Terraform validate
+        working-directory: ${{ env.TF_DIR }}
+        run: |
+          echo "::group::terraform validate"
+          terraform validate
+          echo "::endgroup::"
+
+      - name: Set up tflint
+        uses: terraform-linters/setup-tflint@v4
+        with:
+          tflint_version: ${{ env.TFLINT_VERSION }}
+
+      - name: tflint init
+        working-directory: ${{ env.TF_DIR }}
+        run: tflint --init
+
+      - name: tflint (root module)
+        working-directory: ${{ env.TF_DIR }}
+        run: |
+          echo "::group::tflint"
+          tflint --format compact
+          echo "::endgroup::"
+
+      - name: tflint (child modules)
+        working-directory: ${{ env.TF_DIR }}
+        run: |
+          for dir in modules/*/; do
+            echo "::group::tflint $dir"
+            tflint --chdir="$dir" --format compact
+            echo "::endgroup::"
+          done
+
   drift:
     name: Detect Terraform Drift
     runs-on: ubuntu-latest
+    needs: lint
 
     env:
       TF_DIR: deploy/terraform

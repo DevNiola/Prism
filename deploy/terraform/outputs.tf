@@ -9,6 +9,6 @@ output "load_balancer_dns_name" {
 }
 
 output "redis_primary_endpoint" {
-  description = "Private Redis endpoint address."
+  description = "Private Redis primary endpoint address."
   value       = module.redis.primary_endpoint
 }

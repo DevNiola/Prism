@@ -11,7 +11,7 @@ variable "name" {
 }
 
 variable "environment" {
-  description = "Deployment environment (e.g. production, staging)."
+  description = "Deployment environment name (e.g. staging, production). Used for resource tagging."
   type        = string
   default     = "production"
 }
@@ -82,10 +82,4 @@ variable "web_memory" {
   description = "Memory in MiB for the web task."
   type        = number
   default     = 1024
-}
-
-variable "environment" {
-  description = "Deployment environment name (e.g. staging, production). Used for resource tagging."
-  type        = string
-  default     = "production"
 }

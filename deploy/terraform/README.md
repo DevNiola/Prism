@@ -136,6 +136,42 @@ The NAT gateway and load balancer incur ongoing charges; ElastiCache is
 configured as a two-node, multi-AZ Redis replication group. Logs are retained
 for 30 days. Review AWS quotas, pricing, and the Terraform plan before applying.
 
+## Style and static checks
+
+The [Terraform Drift Detection workflow](../../.github/workflows/terraform-drift.yml) runs
+formatting, validation, and linting on every scheduled and manual trigger. All three checks
+must pass before the drift plan runs. Run them locally before pushing:
+
+```sh
+# From deploy/terraform/
+
+# 1. Check canonical formatting (exit 1 if any file differs)
+terraform fmt -check -recursive
+
+# Auto-fix formatting in place
+terraform fmt -recursive
+
+# 2. Validate configuration syntax and references (requires terraform init)
+terraform init -backend=false
+terraform validate
+
+# 3. Lint with tflint (requires tflint ≥ 0.55 and internet access for the AWS ruleset)
+tflint --init
+tflint --format compact
+
+# Lint each child module individually
+for dir in modules/*/; do
+  echo "--- $dir ---"
+  tflint --chdir="$dir" --format compact
+done
+```
+
+The `.tflint.hcl` file in this directory configures the rules. It enables the
+`tflint-ruleset-aws` plugin for AWS-specific checks alongside the built-in
+`terraform_documented_variables`, `terraform_documented_outputs`,
+`terraform_naming_convention`, `terraform_required_version`,
+`terraform_required_providers`, and `terraform_unused_declarations` rules.
+
 ## State file security
 
 - State lives in `s3://${TF_STATE_BUCKET}/prism/terraform.tfstate` — never in
