@@ -1,104 +1,89 @@
-import React from "react";
+"use client";
 
-export type SeverityType = "info" | "warning" | "error" | "fatal" | string;
+import { useAccessibilityStore } from "@/store/accessibility";
 
-export function InfoIcon({ className = "w-4 h-4" }: { className?: string }) {
-  return (
-    <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor">
-      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-    </svg>
-  );
+export type Severity = "fatal" | "error" | "warning" | "info";
+
+interface SeverityBadgeProps {
+  severity: Severity | string;
+  /** Render as a larger pill (default) or a compact inline chip. */
+  size?: "default" | "compact";
 }
 
-export function WarningIcon({ className = "w-4 h-4" }: { className?: string }) {
-  return (
-    <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor">
-      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-    </svg>
-  );
+interface SeverityStyle {
+  /** Background + border + text classes for default palette */
+  default: string;
+  /** Background + border + text classes for color-blind-safe palette */
+  colorblind: string;
+  /** Icon/symbol that provides redundant encoding regardless of palette */
+  icon: string;
+  /** ARIA label for the icon */
+  iconLabel: string;
+  /** Short text label used in compact mode */
+  label: string;
 }
 
-export function ErrorIcon({ className = "w-4 h-4" }: { className?: string }) {
-  return (
-    <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor">
-      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M7.86 2h8.28L22 7.86v8.28L16.14 22H7.86L2 16.14V7.86L7.86 2z" />
-    </svg>
-  );
-}
+const SEVERITY_STYLES: Record<string, SeverityStyle> = {
+  fatal: {
+    default: "bg-red-950/40 border-red-900/50 text-red-400",
+    colorblind: "bg-blue-950/40 border-blue-700/60 text-blue-300",
+    icon: "✕",
+    iconLabel: "Fatal",
+    label: "FATAL",
+  },
+  error: {
+    default: "bg-red-950/40 border-red-900/50 text-red-400",
+    colorblind: "bg-orange-950/40 border-orange-700/60 text-orange-300",
+    icon: "⚠",
+    iconLabel: "Error",
+    label: "ERROR",
+  },
+  warning: {
+    default: "bg-amber-950/40 border-amber-900/50 text-amber-400",
+    colorblind: "bg-yellow-950/40 border-yellow-600/60 text-yellow-200",
+    icon: "△",
+    iconLabel: "Warning",
+    label: "WARNING",
+  },
+  info: {
+    default: "bg-blue-950/40 border-blue-900/50 text-blue-400",
+    colorblind: "bg-slate-800/60 border-slate-600/60 text-slate-300",
+    icon: "ℹ",
+    iconLabel: "Info",
+    label: "INFO",
+  },
+};
 
-export function SkullIcon({ className = "w-4 h-4" }: { className?: string }) {
-  return (
-    <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor">
-      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 10h.01M15 10h.01M9 16h6m-3-4v4m7-4a7 7 0 11-14 0 7 7 0 0114 0zM8 18v2a1 1 0 001 1h6a1 1 0 001-1v-2" />
-    </svg>
-  );
-}
+const FALLBACK: SeverityStyle = {
+  default: "bg-slate-950/40 border-slate-900/50 text-slate-400",
+  colorblind: "bg-slate-800/60 border-slate-600/60 text-slate-300",
+  icon: "·",
+  iconLabel: "Unknown",
+  label: "UNKNOWN",
+};
 
-export function getSeverityMeta(severity: SeverityType) {
-  const norm = (severity || "").toLowerCase();
-  switch (norm) {
-    case "info":
-      return {
-        label: "Info",
-        colorClass: "text-blue-500",
-        badgeClass: "bg-blue-50 text-blue-700 border-blue-200",
-        panelClass: "border-blue-900/60 bg-blue-950/40 text-blue-300",
-        accentClass: "bg-blue-500",
-        Icon: InfoIcon,
-      };
-    case "warning":
-      return {
-        label: "Warning",
-        colorClass: "text-amber-500",
-        badgeClass: "bg-amber-50 text-amber-800 border-amber-300",
-        panelClass: "border-amber-900/60 bg-amber-950/40 text-amber-300",
-        accentClass: "bg-amber-500",
-        Icon: WarningIcon,
-      };
-    case "fatal":
-      return {
-        label: "Fatal",
-        colorClass: "text-rose-900",
-        badgeClass: "bg-red-950 text-red-200 border-red-800",
-        panelClass: "border-red-900 bg-red-950/70 text-red-200",
-        accentClass: "bg-red-700",
-        Icon: SkullIcon,
-      };
-    case "error":
-    default:
-      return {
-        label: "Error",
-        colorClass: "text-red-500",
-        badgeClass: "bg-red-50 text-red-700 border-red-200",
-        panelClass: "border-rose-900/60 bg-rose-950/40 text-rose-300",
-        accentClass: "bg-red-500",
-        Icon: ErrorIcon,
-      };
-  }
-}
+export default function SeverityBadge({ severity, size = "default" }: SeverityBadgeProps) {
+  const { palette } = useAccessibilityStore();
+  const key = severity.toLowerCase();
+  const style = SEVERITY_STYLES[key] ?? FALLBACK;
 
-export function SeverityBadge({
-  severity,
-  className = "",
-  showIcon = true,
-  label,
-}: {
-  severity: SeverityType;
-  className?: string;
-  showIcon?: boolean;
-  label?: string;
-}) {
-  const meta = getSeverityMeta(severity);
-  const Icon = meta.Icon;
+  const colorClass = palette === "colorblind" ? style.colorblind : style.default;
+  const sizeClass =
+    size === "compact"
+      ? "text-[10px] px-1.5 py-0.5 gap-1"
+      : "text-xs px-2.5 py-1 gap-1.5";
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold border ${meta.badgeClass} ${className}`}
+      role="img"
+      aria-label={`Severity: ${style.iconLabel}`}
+      className={`inline-flex items-center rounded border font-medium ${colorClass} ${sizeClass}`}
     >
-      {showIcon && <Icon className="w-3.5 h-3.5 flex-shrink-0" />}
-      <span className="capitalize">{label ?? meta.label}</span>
+      {/* Icon provides redundant encoding — visible in all palettes */}
+      <span aria-hidden="true" className="font-bold leading-none">
+        {style.icon}
+      </span>
+      {style.label}
     </span>
   );
 }
-
-export default SeverityBadge;

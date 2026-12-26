@@ -1,149 +1,163 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import Skeleton from "@/components/shared/Skeleton";
-import GlossaryTerm from "@/components/shared/GlossaryTerm";
-import GlossaryText from "@/components/shared/GlossaryText";
-import { getBudgetThresholds } from "@/lib/api";
-import type { BudgetThresholds, ResourceProfileResponse } from "@/lib/api";
+import { useAccessibilityStore } from "@/store/accessibility";
 
 interface ResourceProfileProps {
-  profile?: ResourceProfileResponse | null;
-  loading?: boolean;
+  profile: {
+    cpu_used: number;
+    memory_used: number;
+    cpu_limit: number;
+    memory_limit: number;
+    read_bytes: number;
+    read_limit: number;
+    write_bytes: number;
+    write_limit: number;
+  };
+}
+
+/** Returns Tailwind color class + an accessible label for a usage percentage. */
+function usageTheme(
+  pct: number,
+  palette: "default" | "colorblind"
+): { bar: string; icon: string; label: string } {
+  if (palette === "colorblind") {
+    // Deuteranopia/protanopia-safe: use blue shades + position/icon instead of red/green
+    if (pct > 90) return { bar: "bg-blue-400", icon: "▲", label: "Critical" };
+    if (pct > 70) return { bar: "bg-blue-300", icon: "◆", label: "High" };
+    return { bar: "bg-blue-200", icon: "●", label: "Normal" };
+  }
+  if (pct > 90) return { bar: "bg-red-500", icon: "▲", label: "Critical" };
+  if (pct > 70) return { bar: "bg-yellow-500", icon: "◆", label: "High" };
+  return { bar: "bg-green-500", icon: "●", label: "Normal" };
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes === 0) return "0 B";
+  const units = ["B", "KB", "MB"];
+  const i = Math.min(Math.floor(Math.log2(bytes) / 10), units.length - 1);
+  return `${(bytes / (1 << (i * 10))).toFixed(i > 0 ? 2 : 0)} ${units[i]}`;
 }
 
 function ResourceBar({
   label,
   used,
   limit,
-  threshold,
-  unit,
-  glossarySlug,
+  format,
+  palette,
 }: {
   label: string;
-  used?: number;
-  limit?: number;
-  threshold: number;
-  unit: string;
-  glossarySlug?: string;
+  used: number;
+  limit: number;
+  format?: (v: number) => string;
+  palette: "default" | "colorblind";
 }) {
-  if (used === undefined && limit === undefined) return null;
-
-  const percent = used !== undefined && limit !== undefined && limit > 0
-    ? (used / limit) * 100
-    : undefined;
-  const color = percent === undefined ? "#9ca3af"
-    : percent >= 100 ? "#dc2626"
-    : percent >= threshold ? "#d97706"
-    : "#059669";
-  const chartUsed = Math.min(percent ?? 0, 100);
-  const exact = (value?: number) => value === undefined
-    ? "Unavailable"
-    : `${value.toLocaleString()} ${unit}`;
-  const status = percent === undefined ? "Usage percentage unavailable"
-    : `${percent.toFixed(1)}%${percent >= 100 ? " · At or over limit" : percent >= threshold ? " · Warning" : ""}`;
+  const percentage = limit > 0 ? (used / limit) * 100 : 0;
+  const displayValue = format ? format(used) : used.toLocaleString();
+  const displayLimit = format ? format(limit) : limit.toLocaleString();
+  const theme = usageTheme(percentage, palette);
 
   return (
-    <div role="group" aria-label={`${label}: ${exact(used)} used, ${exact(limit)} limit`}>
-      <div className="flex flex-wrap justify-between gap-x-2 text-sm">
-        <span className="font-semibold text-gray-800">
-          {glossarySlug ? (
-            <GlossaryTerm slug={glossarySlug}>{label}</GlossaryTerm>
-          ) : (
-            label
-          )}
+    <div>
+      <div className="flex justify-between mb-2">
+        <span className="text-sm font-medium flex items-center gap-1.5">
+          {/* Redundant icon encoding */}
+          <span
+            aria-hidden="true"
+            className="text-xs"
+            title={theme.label}
+          >
+            {theme.icon}
+          </span>
+          {label}
         </span>
-        <span className="text-gray-600">{status}</span>
+        <span className="text-sm text-gray-400">
+          {displayValue} / {displayLimit}{" "}
+          <span className="text-gray-500">({percentage.toFixed(1)}%)</span>
+        </span>
       </div>
-      <ResponsiveContainer width="100%" height={24}>
-        <BarChart
-          data={[{ used: chartUsed, remaining: percent === undefined ? 0 : 100 - chartUsed }]}
-          layout="vertical"
-          margin={{ top: 0, bottom: 0, left: 0, right: 0 }}
-          accessibilityLayer
-        >
-          <XAxis type="number" domain={[0, 100]} hide />
-          <YAxis type="category" hide />
-          <Tooltip
-            cursor={false}
-            allowEscapeViewBox={{ y: true }}
-            wrapperStyle={{ zIndex: 1 }}
-            content={({ active }) => active ? (
-              <div className="rounded border border-gray-200 bg-white px-3 py-2 text-xs shadow">
-                <div>Used: {exact(used)}</div>
-                <div>Limit: {exact(limit)}</div>
-              </div>
-            ) : null}
-          />
-          <Bar dataKey="used" stackId="budget" fill={color} isAnimationActive={false} />
-          <Bar dataKey="remaining" stackId="budget" fill="#e5e7eb" isAnimationActive={false} />
-        </BarChart>
-      </ResponsiveContainer>
-    </div>
-  );
-}
-
-/**
- * Placeholder that mirrors the four-bar layout of {@link ResourceProfile} so
- * the card keeps its final height while the profile is still streaming in.
- */
-export function ResourceProfileSkeleton() {
-  return (
-    <div className="bg-white rounded-lg shadow p-6" aria-busy="true">
-      <h2 className="text-xl font-semibold mb-4">Resource Profile</h2>
-
-      <div className="space-y-6">
-        {Array.from({ length: 4 }, (_, index) => (
-          <div key={index}>
-            <div className="flex justify-between mb-2">
-              <Skeleton className="h-5 w-32" />
-              <Skeleton className="h-5 w-40" />
-            </div>
-            <Skeleton className="h-4 w-full rounded-full" />
-          </div>
-        ))}
+      <div
+        role="progressbar"
+        aria-valuenow={Math.round(percentage)}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-label={`${label} usage: ${theme.label} at ${percentage.toFixed(1)}%`}
+        className="w-full bg-gray-700 rounded-full h-4"
+      >
+        <div
+          className={`h-4 rounded-full transition-all duration-300 ${theme.bar}`}
+          style={{ width: `${Math.min(percentage, 100)}%` }}
+        />
       </div>
     </div>
   );
 }
 
-const DEFAULT_THRESHOLDS = { cpu: 80, memory: 80 };
-
-function ResourceChart({ profile }: { profile: ResourceProfileResponse }) {
-  const [thresholds, setThresholds] = useState<BudgetThresholds>(DEFAULT_THRESHOLDS);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    getBudgetThresholds(controller.signal)
-      .then(setThresholds)
-      .catch(() => {});
-    return () => controller.abort();
-  }, []);
+export function ResourceProfile({ profile }: ResourceProfileProps) {
+  const { palette, togglePalette } = useAccessibilityStore();
 
   return (
     <div className="bg-white rounded-lg shadow p-6">
-      <h2 className="text-xl font-semibold mb-1">Resource Profile</h2>
-      <p className="mb-4 text-sm text-gray-500">
-        <GlossaryText text="Each bar compares consumed resources against the transaction budget limits for CPU instructions and memory bytes." />
-      </p>
-      <div className="space-y-6">
-        <ResourceBar label="CPU Instructions" used={profile.cpu_used} limit={profile.cpu_limit}
-          threshold={thresholds.cpu} unit="instructions" glossarySlug="budget" />
-        <ResourceBar label="Memory" used={profile.memory_used} limit={profile.memory_limit}
-          threshold={thresholds.memory} unit="bytes" glossarySlug="budget" />
-        <ResourceBar label="Read Bytes" used={profile.read_bytes} limit={profile.read_limit}
-          threshold={90} unit="bytes" />
-        <ResourceBar label="Write Bytes" used={profile.write_bytes} limit={profile.write_limit}
-          threshold={90} unit="bytes" />
+      <div className="flex items-center justify-between mb-4">
+        <h2 className="text-xl font-semibold">Resource Profile</h2>
+        <button
+          onClick={togglePalette}
+          aria-pressed={palette === "colorblind"}
+          title={
+            palette === "colorblind"
+              ? "Switch to default color palette"
+              : "Switch to color-blind safe palette"
+          }
+          className={`text-xs px-2.5 py-1 rounded border font-medium transition-colors ${
+            palette === "colorblind"
+              ? "bg-blue-100 border-blue-400 text-blue-700"
+              : "bg-gray-100 border-gray-300 text-gray-600 hover:bg-gray-200"
+          }`}
+        >
+          {palette === "colorblind" ? "👁 Color-blind safe" : "👁 Default palette"}
+        </button>
       </div>
+
+      <div className="space-y-6">
+        <ResourceBar
+          label="CPU Instructions"
+          used={profile.cpu_used}
+          limit={profile.cpu_limit}
+          palette={palette}
+        />
+        <ResourceBar
+          label="Memory"
+          used={profile.memory_used}
+          limit={profile.memory_limit}
+          format={formatBytes}
+          palette={palette}
+        />
+        <ResourceBar
+          label="Read Bytes"
+          used={profile.read_bytes}
+          limit={profile.read_limit}
+          format={formatBytes}
+          palette={palette}
+        />
+        <ResourceBar
+          label="Write Bytes"
+          used={profile.write_bytes}
+          limit={profile.write_limit}
+          format={formatBytes}
+          palette={palette}
+        />
+      </div>
+
+      {profile.cpu_limit > 0 && profile.cpu_used / profile.cpu_limit > 0.9 && (
+        <div className="mt-4 p-3 bg-yellow-50 border border-yellow-200 rounded flex items-start gap-2">
+          {/* Redundant icon — visible regardless of color perception */}
+          <span aria-hidden="true" className="text-yellow-600 font-bold mt-0.5">▲</span>
+          <p className="text-sm text-yellow-800">
+            Resource usage is approaching limits. Consider optimizing contract code.
+          </p>
+        </div>
+      )}
     </div>
   );
-}
-
-export function ResourceProfile({ profile, loading }: ResourceProfileProps) {
-  if (profile) return <ResourceChart profile={profile} />;
-  return loading ? <ResourceProfileSkeleton /> : null;
 }
 
 export default ResourceProfile;

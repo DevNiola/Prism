@@ -35,3 +35,6 @@ export { default as Breadcrumbs } from "./shared/Breadcrumbs";
 export { default as OnboardingTour } from "./shared/OnboardingTour";
 export { default as EmptyState } from "./shared/EmptyState";
 
+
+export { default as SeverityBadge } from "./shared/SeverityBadge";
+
