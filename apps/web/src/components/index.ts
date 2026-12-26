@@ -38,3 +38,6 @@ export { default as EmptyState } from "./shared/EmptyState";
 
 export { default as SeverityBadge } from "./shared/SeverityBadge";
 
+
+export { default as DensityToggle } from "./shared/DensityToggle";
+
