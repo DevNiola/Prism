@@ -50,6 +50,35 @@ export const replayQueueFailed = new Gauge({
   registers: [registry],
 });
 
+export const replayQueueDepthByClass = new Gauge({
+  name: "prism_replay_queue_depth_by_class",
+  help: "Number of replay jobs currently waiting in the queue, by priority class.",
+  labelNames: ["priority_class"] as const,
+  registers: [registry],
+});
+
+export const replayQueueActiveByClass = new Gauge({
+  name: "prism_replay_queue_active_by_class",
+  help: "Number of replay jobs currently active, by priority class.",
+  labelNames: ["priority_class"] as const,
+  registers: [registry],
+});
+
+export const replayQueueWaitSeconds = new Histogram({
+  name: "prism_replay_queue_wait_seconds",
+  help: "Time spent by replay jobs waiting in the queue before execution, by priority class.",
+  labelNames: ["priority_class"] as const,
+  buckets: [0.005, 0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60],
+  registers: [registry],
+});
+
+export const replayQueueStarvationPromotionsTotal = new Counter({
+  name: "prism_replay_queue_starvation_promotions_total",
+  help: "Total number of replay jobs promoted by starvation prevention, by priority class.",
+  labelNames: ["priority_class"] as const,
+  registers: [registry],
+});
+
 // ---------------------------------------------------------------------------
 // Cache metrics
 // ---------------------------------------------------------------------------
