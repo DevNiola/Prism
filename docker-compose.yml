@@ -111,6 +111,39 @@ services:
       retries: 5
       start_period: 30s
 
+  # ---------------------------------------------------------------------------
+  # redis-test — ephemeral Redis for integration tests (test profile only)
+  # ---------------------------------------------------------------------------
+  redis-test:
+    image: redis:7-alpine
+    profiles: [test]
+    ports:
+      - "6380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # ---------------------------------------------------------------------------
+  # mock-rpc — MockServer recording Stellar RPC responses (test profile only)
+  # ---------------------------------------------------------------------------
+  mock-rpc:
+    image: mockserver/mockserver:5.15.0
+    profiles: [test]
+    ports:
+      - "1080:1080"
+    environment:
+      MOCKSERVER_INITIALIZATION_JSON_PATH: /config/mock-rpc-responses.json
+      MOCKSERVER_LOG_LEVEL: WARN
+    volumes:
+      - ./apps/server/test-fixtures/mock-rpc:/config:ro
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:1080/mockserver/status"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
 # =============================================================================
 # Volumes
 # =============================================================================

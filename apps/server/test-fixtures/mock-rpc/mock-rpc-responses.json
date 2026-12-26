@@ -1,0 +1,34 @@
+[
+  {
+    "httpRequest": {
+      "method": "POST",
+      "path": "/",
+      "body": {
+        "type": "JSON",
+        "json": "{\"method\":\"getTransaction\"}",
+        "matchType": "ONLY_MATCHING_FIELDS"
+      }
+    },
+    "httpResponse": {
+      "statusCode": 200,
+      "headers": { "Content-Type": ["application/json"] },
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"status\":\"SUCCESS\",\"ledger\":100}}"
+    }
+  },
+  {
+    "httpRequest": {
+      "method": "POST",
+      "path": "/",
+      "body": {
+        "type": "JSON",
+        "json": "{\"method\":\"simulateTransaction\"}",
+        "matchType": "ONLY_MATCHING_FIELDS"
+      }
+    },
+    "httpResponse": {
+      "statusCode": 200,
+      "headers": { "Content-Type": ["application/json"] },
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"cost\":{\"cpuInsns\":\"1000\",\"memBytes\":\"512\"},\"results\":[]}}"
+    }
+  }
+]

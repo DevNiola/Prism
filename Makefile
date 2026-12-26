@@ -98,6 +98,21 @@ web-dev:
 server-dev:
 	pnpm --filter grat-server run dev
 
+# ---------------------------------------------------------------------------
+# Integration test targets (require Docker)
+# ---------------------------------------------------------------------------
+
+## test-integration: spin up Redis + mock RPC via the test profile and run integration tests
+test-integration:
+	$(COMPOSE) --profile test up -d redis-test mock-rpc
+	@echo "Waiting for services to be healthy…"
+	@sleep 3
+	REDIS_INTEGRATION=true REDIS_URL=redis://localhost:6380 RPC_URL=http://localhost:1080 \
+	  pnpm --filter grat-server test -- apps/server/src/__tests__/dedup.redis.integration.test.ts
+	$(COMPOSE) --profile test down
+
+.PHONY: test-integration
+
 .PHONY: web-wasm
 ## web-wasm: build and stage the browser XDR decoder
 web-wasm:
