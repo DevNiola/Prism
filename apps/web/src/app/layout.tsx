@@ -5,7 +5,7 @@ import {
   themeScript,
 } from "@/components/shared/ThemeProvider";
 import "./globals.css";
-import ToastContainer from "@/components/shared/Toast";
+import ClientProviders from "@/components/layout/ClientProviders";
 
 export const metadata: Metadata = {
   title: "Grat — Soroban Transaction Debugger",
@@ -35,7 +35,9 @@ export default function RootLayout({
             >
               Skip to main content
             </a>
-            <div id="main-content">{children}</div>
+            <div id="main-content">
+              <ClientProviders>{children}</ClientProviders>
+            </div>
           </ToastProvider>
         </ThemeProvider>
       </body>

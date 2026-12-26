@@ -1,76 +1,73 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import ComparisonView from "@/components/debug/ComparisonView";
+import { useState, useEffect } from "react";
 import { useTrace } from "@/hooks/useTrace";
 import { ExecutionTimeline } from "@/components/trace/ExecutionTimeline";
 import { StateDiffViewer } from "@/components/trace/StateDiffViewer";
 import { ResourceProfile } from "@/components/trace/ResourceProfile";
 import LoadingSpinner from "@/components/shared/LoadingSpinner";
-import Skeleton from "@/components/shared/Skeleton";
-import EmptyState from "@/components/shared/EmptyState";
-import ReplayProgressBar from "@/components/trace/ReplayProgressBar";
-import { useToast } from "@/hooks/useToast";
-
-/** Mirrors the Transaction Info card so the page keeps its height while the
- *  trace stream is still being established. */
-function TransactionInfoSkeleton() {
-  return (
-    <div className="bg-white rounded-lg shadow p-6" aria-busy="true">
-      <h2 className="text-xl font-semibold mb-4">Transaction Info</h2>
-      <dl className="grid grid-cols-2 gap-4">
-        {Array.from({ length: 4 }, (_, index) => (
-          <div key={index}>
-            <dt className="text-sm text-gray-600">
-              <Skeleton className="h-4 w-32" />
-            </dt>
-            <dd className="mt-1">
-              <Skeleton className="h-4 w-40" />
-            </dd>
-          </div>
-        ))}
-      </dl>
-    </div>
-  );
-}
+import LiveAnnouncer from "@/components/shared/LiveAnnouncer";
+import { useJobAnnouncer } from "@/hooks/useJobAnnouncer";
+import PrintHeader from "@/components/shared/PrintHeader";
+import PrintButton from "@/components/shared/PrintButton";
 
 export default function TracePage() {
   const [txHash, setTxHash] = useState("");
   const [network, setNetwork] = useState("testnet");
-  const [showComparison, setShowComparison] = useState(false);
 
   const wsUrl =
     typeof window !== "undefined"
       ? `ws://${window.location.hostname}:8080`
       : "";
 
-  const { trace, loading, progress, requestTrace, cancelTrace, streaming, streamError } =
+  const { trace, loading, requestTrace, streaming, streamError } =
     useTrace(wsUrl);
-  const { showToast } = useToast();
+
+  const {
+    message: announcement,
+    priority: announcePriority,
+    announceStarted,
+    announceCompleted,
+    announceFailed,
+    announceCancelled,
+  } = useJobAnnouncer();
 
   useEffect(() => {
-    if (streamError) showToast(streamError, "error");
-  }, [showToast, streamError]);
+    if (loading) {
+      announceStarted("Trace");
+    }
+  }, [loading]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (trace?.error) showToast(trace.error, "error");
-  }, [showToast, trace?.error]);
+    if (trace?.completed) {
+      announceCompleted("Trace");
+    }
+  }, [trace?.completed]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    const hash = new URLSearchParams(window.location.search).get("txHash");
-    if (hash) setTxHash(hash);
-  }, []);
+    if (trace?.error) {
+      announceFailed("Trace", trace.error);
+    }
+  }, [trace?.error]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (streamError) {
+      announceCancelled();
+    }
+  }, [streamError]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (txHash) {
-      requestTrace(txHash);
+      requestTrace(txHash, network);
     }
   };
 
   return (
-    <main className="container mx-auto px-4 sm:px-6 py-6 max-w-full overflow-x-hidden">
-      <h1 className="text-2xl sm:text-3xl font-bold mb-6">Execution Trace</h1>
+    <main className="container mx-auto p-6">
+      <PrintHeader title="Execution Trace Report" hash={txHash || undefined} />
+      <LiveAnnouncer message={announcement} priority={announcePriority} />
+      <h1 className="text-3xl font-bold mb-6">Execution Trace</h1>
 
       <form onSubmit={handleSubmit} className="mb-8 space-y-4">
         <div>
@@ -124,51 +121,20 @@ export default function TracePage() {
         )}
       </form>
 
-      <ReplayProgressBar progress={progress} onCancel={cancelTrace} />
-
-      {loading && !trace && (
-        <div className="space-y-8">
-          <div className="flex items-center justify-center py-4">
-            <LoadingSpinner label="Reconstructing state and starting replay" />
-            <span className="ml-3 text-gray-600">
-              Reconstructing state and starting replay...
-            </span>
-          </div>
-          <TransactionInfoSkeleton />
-          <ResourceProfile loading />
-          <ExecutionTimeline nodes={[]} loading />
-          <StateDiffViewer entries={[]} loading />
+      {loading && (
+        <div className="flex items-center justify-center py-12">
+          <LoadingSpinner />
+          <span className="ml-3 text-gray-600">
+            {trace?.nodes.length
+              ? `Processing trace nodes (${trace.nodes.length} received)...`
+              : "Reconstructing state and starting replay..."}
+          </span>
         </div>
-      )}
-
-      {!loading && !trace && (
-        <EmptyState
-          title="Your trace will appear here"
-          description="Enter a transaction hash above and choose a network to start replaying its execution."
-          illustration={
-            <svg viewBox="0 0 160 112" className="h-28 w-40" fill="none">
-              <path d="M28 24h92a8 8 0 0 1 8 8v48a8 8 0 0 1-8 8H28a8 8 0 0 1-8-8V32a8 8 0 0 1 8-8Z" stroke="currentColor" strokeWidth="2" />
-              <path d="M45 42h34M45 56h58M45 70h42" stroke="currentColor" strokeLinecap="round" strokeWidth="2" opacity=".4" />
-              <circle cx="112" cy="42" r="5" fill="#60a5fa" />
-              <circle cx="91" cy="56" r="5" fill="#34d399" />
-              <circle cx="78" cy="70" r="5" fill="#fbbf24" />
-              <path d="M112 48v3a5 5 0 0 1-5 5h-11m-5 5v3a5 5 0 0 1-5 5h-3" stroke="#60a5fa" strokeWidth="2" strokeDasharray="3 3" />
-            </svg>
-          }
-          action={
-            <button
-              type="button"
-              onClick={() => document.getElementById("txHash")?.focus()}
-              className="rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
-            >
-              Enter a transaction hash
-            </button>
-          }
-        />
       )}
 
       {trace && (
         <div className="space-y-8">
+          {trace && <div className="flex justify-end mb-4 no-print"><PrintButton /></div>}
           <div className="bg-white rounded-lg shadow p-6">
             <h2 className="text-xl font-semibold mb-4">Transaction Info</h2>
             <dl className="grid grid-cols-2 gap-4">
@@ -184,7 +150,7 @@ export default function TracePage() {
                 <dt className="text-sm text-gray-600">Trace Nodes</dt>
                 <dd className="font-mono text-sm">
                   {trace.nodes.length}{" "}
-                  {loading ? "(streaming…)" : `(${progress.phase})`}
+                  {trace.completed ? "(complete)" : "(streaming...)"}
                 </dd>
               </div>
               <div>
@@ -192,17 +158,6 @@ export default function TracePage() {
                 <dd className="font-mono text-sm">{trace.state_diff.length}</dd>
               </div>
             </dl>
-
-            {loading && (
-              <div className="mt-4 flex items-center text-sm text-gray-600">
-                <LoadingSpinner label="Streaming trace" className="mr-3" />
-                <span>
-                  {trace.nodes.length
-                    ? `Processing trace nodes (${trace.nodes.length} received)...`
-                    : "Waiting for the first trace node..."}
-                </span>
-              </div>
-            )}
 
             {trace.error && (
               <div className="mt-4 p-4 bg-red-50 border border-red-200 rounded-lg">
@@ -212,39 +167,19 @@ export default function TracePage() {
             )}
           </div>
 
-          <ResourceProfile profile={trace.resource_profile} loading={loading} />
+          {trace.resource_profile && (
+            <ResourceProfile profile={trace.resource_profile} />
+          )}
 
-          <ExecutionTimeline
-            key={trace.tx_hash}
-            nodes={trace.nodes}
-            resourceProfile={trace.resource_profile}
-            loading={loading}
-          />
-
-          <StateDiffViewer entries={trace.state_diff} loading={loading} />
+          {trace.nodes.length > 0 && (
+            <ExecutionTimeline
+              nodes={trace.nodes}
+              resourceProfile={trace.resource_profile}
+            />
+          )}
 
           {trace.state_diff.length > 0 && (
-            <div className="space-y-3">
-              <button
-                type="button"
-                aria-expanded={showComparison}
-                onClick={() => setShowComparison((open) => !open)}
-                className="rounded border border-gray-300 px-3 py-2 text-sm font-medium"
-              >
-                {showComparison ? "Hide state comparison" : "Compare states side by side"}
-              </button>
-              {showComparison && (
-                <ComparisonView
-                  key={trace.tx_hash}
-                  fields={trace.state_diff.map((entry) => ({
-                    key: entry.key,
-                    before: entry.before,
-                    after: entry.after,
-                    type: entry.before == null ? "added" : entry.after == null ? "deleted" : "modified",
-                  }))}
-                />
-              )}
-            </div>
+            <StateDiffViewer entries={trace.state_diff} />
           )}
         </div>
       )}
