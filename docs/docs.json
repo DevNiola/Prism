@@ -16,7 +16,13 @@
         "groups": [
           {
             "group": "Getting Started",
-            "pages": ["introduction", "installation", "quickstart", "roadmap", "workspace-map"]
+            "pages": [
+              "introduction",
+              "installation",
+              "quickstart",
+              "roadmap",
+              "workspace-map"
+            ]
           },
           {
             "group": "Core Concepts",
@@ -93,6 +99,85 @@
             ]
           }
         ]
+      },
+      {
+        "anchor": "Documentation",
+        "icon": "book-open",
+        "groups": [
+          {
+            "group": "Getting Started",
+            "pages": [
+              "introduction",
+              "installation",
+              "quickstart",
+              "roadmap"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "concepts/error-decoding",
+              "concepts/execution-replay",
+              "concepts/time-travel",
+              "concepts/error-taxonomy"
+            ]
+          },
+          {
+            "group": "CLI Reference",
+            "pages": [
+              "cli/decode",
+              "cli/inspect",
+              "cli/trace",
+              "cli/profile",
+              "cli/diff",
+              "cli/replay",
+              "cli/whatif",
+              "cli/export",
+              "cli/serve",
+              "cli/db-update"
+            ]
+          },
+          {
+            "group": "Interfaces",
+            "pages": [
+              "interfaces/cli",
+              "interfaces/vscode",
+              "interfaces/web-app",
+              "interfaces/core-library"
+            ]
+          },
+          {
+            "group": "Architecture",
+            "pages": [
+              "architecture/overview",
+              "architecture/decode-engine",
+              "architecture/replay-engine",
+              "architecture/breakpoint-controller",
+              "architecture/what-if-engine",
+              "architecture/shared-infrastructure"
+            ]
+          },
+          {
+            "group": "API Reference",
+            "pages": [
+              "api/decode-error",
+              "api/resolve-contract-error",
+              "api/replay-transaction",
+              "api/profile-transaction",
+              "api/diff-state"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "guides/debugging-transactions",
+              "guides/resource-optimization",
+              "guides/regression-testing",
+              "guides/contributing-taxonomy",
+              "guides/budget-tracking"
+            ]
+          }
+        ]
       }
     ],
     "global": {
@@ -114,6 +199,10 @@
       {
         "label": "GitHub",
         "href": "https://github.com/DevNiola/Prism"
+      },
+      {
+        "label": "GitHub",
+        "href": "https://github.com/grat-soroban/grat"
       }
     ]
   },
