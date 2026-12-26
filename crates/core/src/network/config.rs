@@ -4,6 +4,61 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
 
+/// Fee parameters that vary by network.
+///
+/// These govern how much the reconciler tolerates between the sum of computed
+/// fee components and the actual fee charged by the network, and what the
+/// minimum base fee per operation is on that network.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NetworkFeeParams {
+    /// Minimum base fee per operation in stroops (Stellar minimum is 100).
+    pub base_fee_per_op: i64,
+    /// Fixed inclusion surcharge in stroops added on top of the base fee
+    /// (e.g. for fee-bump transactions or network-specific surcharges).
+    pub inclusion_surcharge: i64,
+    /// Maximum absolute difference in stroops between recomputed and actual fee
+    /// before a discrepancy warning is emitted.  Defaults to 1 stroop.
+    pub reconciliation_tolerance_stroops: i64,
+}
+
+impl NetworkFeeParams {
+    /// Parameters for Stellar Mainnet.
+    pub fn mainnet() -> Self {
+        Self {
+            base_fee_per_op: 100,
+            inclusion_surcharge: 0,
+            reconciliation_tolerance_stroops: 1,
+        }
+    }
+
+    /// Parameters for Testnet (identical structure to mainnet).
+    pub fn testnet() -> Self {
+        Self {
+            base_fee_per_op: 100,
+            inclusion_surcharge: 0,
+            reconciliation_tolerance_stroops: 1,
+        }
+    }
+
+    /// Parameters for Futurenet (may carry experimental surcharges).
+    pub fn futurenet() -> Self {
+        Self {
+            base_fee_per_op: 100,
+            inclusion_surcharge: 0,
+            reconciliation_tolerance_stroops: 1,
+        }
+    }
+
+    /// Parameters for a local/standalone network (looser tolerance for dev use).
+    pub fn local() -> Self {
+        Self {
+            base_fee_per_op: 100,
+            inclusion_surcharge: 0,
+            reconciliation_tolerance_stroops: 10,
+        }
+    }
+}
+
 const MAINNET_RPC_URL: &str = "https://soroban-mainnet.stellar.org";
 const TESTNET_RPC_URL: &str = "https://soroban-testnet.stellar.org";
 const FUTURENET_RPC_URL: &str = "https://rpc-futurenet.stellar.org";
@@ -139,6 +194,10 @@ pub struct NetworkConfig {
 
     #[serde(default)]
     pub no_cache: bool,
+
+    /// Network-specific fee parameters used for fee reconciliation.
+    #[serde(default = "NetworkFeeParams::testnet")]
+    pub fee_params: NetworkFeeParams,
 }
 
 impl NetworkConfig {
@@ -154,6 +213,7 @@ impl NetworkConfig {
             api_key: None,
             request_timeout_secs: 30,
             no_cache: false,
+            fee_params: NetworkFeeParams::testnet(),
         }
     }
 
@@ -169,6 +229,7 @@ impl NetworkConfig {
             api_key: None,
             request_timeout_secs: 30,
             no_cache: false,
+            fee_params: NetworkFeeParams::mainnet(),
         }
     }
 
@@ -184,6 +245,7 @@ impl NetworkConfig {
             api_key: None,
             request_timeout_secs: 30,
             no_cache: false,
+            fee_params: NetworkFeeParams::futurenet(),
         }
     }
 
@@ -196,6 +258,7 @@ impl NetworkConfig {
             api_key: None,
             request_timeout_secs: 30,
             no_cache: false,
+            fee_params: NetworkFeeParams::local(),
         }
     }
 
@@ -212,6 +275,7 @@ impl NetworkConfig {
             api_key: None,
             request_timeout_secs: 30,
             no_cache: false,
+            fee_params: NetworkFeeParams::local(),
         }
     }
 
@@ -299,6 +363,19 @@ mod tests {
         assert_eq!(config.network, Network::Custom(rpc_url.to_string()));
         assert_eq!(config.rpc_url, rpc_url);
         assert!(config.network_passphrase.is_empty());
+    }
+
+    #[test]
+    fn network_configs_carry_correct_fee_params() {
+        let mainnet = NetworkConfig::mainnet();
+        assert_eq!(mainnet.fee_params.base_fee_per_op, 100);
+        assert_eq!(mainnet.fee_params.reconciliation_tolerance_stroops, 1);
+
+        let testnet = NetworkConfig::testnet();
+        assert_eq!(testnet.fee_params.base_fee_per_op, 100);
+
+        let local = NetworkConfig::local();
+        assert_eq!(local.fee_params.reconciliation_tolerance_stroops, 10);
     }
 
     #[test]

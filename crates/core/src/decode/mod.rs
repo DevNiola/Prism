@@ -67,6 +67,11 @@ pub use auth_signature::{
     parse_signature_format, SignatureFormat, V2SignerEntry,
 };
 pub use chain_analyzer::{analyze_call_chain, CallChain, ChainAnalyzer, ChainFrame, FrameRole};
+pub use fee_analyzer::{
+    analyze_fee_breakdown, analyze_fee_breakdown_with_attribution, analyze_fee_full,
+    reconcile_fee_analysis, AnalyzedFeeBreakdown, FeeComponent, FeeComponentDiscrepancy,
+    FeeReconciliation, FeeBreakdownWithAttribution, ResourceFeeAttribution, ResourceType,
+};
 pub use deepest_error::{find_deepest_error, DeepestError, DeepestErrorFinder};
 pub use depth::{DecodeError, MAX_SCVAL_DEPTH};
 pub use enum_decoder::EnumDecoder;

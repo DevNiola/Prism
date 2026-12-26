@@ -1,3 +1,3 @@
 pub mod config;
 
-pub use config::{Network, NetworkConfig};
+pub use config::{Network, NetworkConfig, NetworkFeeParams};

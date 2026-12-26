@@ -1,4 +1,5 @@
 use crate::error::GratResult;
+use crate::network::config::NetworkFeeParams;
 use crate::types::report::FeeBreakdown;
 use crate::xdr::codec::XdrCodec;
 use serde::{Deserialize, Serialize};
@@ -52,6 +53,95 @@ pub struct FeeBreakdownWithAttribution {
     /// The most expensive resource type, if any resource costs are present.
     pub most_expensive_resource: Option<ResourceType>,
 }
+
+// ─── Reconciliation types ────────────────────────────────────────────────────
+
+/// A single component discrepancy emitted when the recomputed component fee
+/// differs from the actual charged amount beyond the configured tolerance.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FeeComponentDiscrepancy {
+    /// Which fee component has a discrepancy.
+    pub component: FeeComponent,
+    /// Expected (recomputed) fee for this component, in stroops.
+    pub expected: i64,
+    /// Actual fee recorded in the transaction result, in stroops.
+    pub actual: i64,
+    /// `actual - expected` in stroops. Positive means the network charged more
+    /// than the sum of decoded components; negative means it charged less.
+    pub delta: i64,
+}
+
+impl FeeComponentDiscrepancy {
+    /// Human-readable warning message.
+    pub fn warning_message(&self) -> String {
+        let direction = if self.delta > 0 { "over" } else { "under" };
+        format!(
+            "[fee reconciliation] {} component discrepancy: expected {} stroops, \
+             actual {} stroops ({}charged by {} stroops)",
+            self.component.label(),
+            self.expected,
+            self.actual,
+            direction,
+            self.delta.abs(),
+        )
+    }
+}
+
+/// Named fee components used in reconciliation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FeeComponent {
+    /// The inclusion (base) fee portion.
+    Inclusion,
+    /// The non-refundable Soroban resource fee portion.
+    NonRefundableResource,
+    /// The refundable Soroban resource fee portion.
+    RefundableResource,
+    /// The rent fee portion inside the refundable fee.
+    Rent,
+    /// The total fee (all components combined).
+    Total,
+}
+
+impl FeeComponent {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Inclusion => "Inclusion",
+            Self::NonRefundableResource => "NonRefundableResource",
+            Self::RefundableResource => "RefundableResource",
+            Self::Rent => "Rent",
+            Self::Total => "Total",
+        }
+    }
+}
+
+/// Result of running reconciliation on a [`FeeBreakdown`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FeeReconciliation {
+    /// The recomputed expected total (inclusion + resource) in stroops.
+    pub expected_total: i64,
+    /// The actual total charged fee from the transaction result.
+    pub actual_total: i64,
+    /// Whether the reconciliation passed within tolerance.
+    pub within_tolerance: bool,
+    /// Per-component discrepancies. Empty when everything is within tolerance.
+    pub discrepancies: Vec<FeeComponentDiscrepancy>,
+}
+
+/// Full analyzed fee breakdown: base breakdown + attribution + reconciliation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AnalyzedFeeBreakdown {
+    /// Core fee breakdown figures.
+    #[serde(flatten)]
+    pub breakdown: FeeBreakdown,
+    /// Per-resource attribution for the Soroban resource fee.
+    pub resource_costs: Vec<ResourceFeeAttribution>,
+    /// The most expensive resource type, if any.
+    pub most_expensive_resource: Option<ResourceType>,
+    /// Reconciliation result against the actual charged fee.
+    pub reconciliation: FeeReconciliation,
+}
+
+// ─── Public functions ─────────────────────────────────────────────────────────
 
 pub fn analyze_fee_breakdown(tx_data: &serde_json::Value) -> FeeBreakdown {
     let total_fee = tx_data
@@ -191,6 +281,115 @@ pub fn analyze_fee_breakdown_with_attribution(
         base,
         resource_costs,
         most_expensive_resource,
+    }
+}
+
+/// Reconcile a decoded [`FeeBreakdown`] against the actual charged fee.
+///
+/// Recomputes the expected total as `inclusion_fee + resource_fee` (plus
+/// the network's `inclusion_surcharge`), then diffs each component against
+/// the recorded actuals. Any component whose absolute delta exceeds
+/// `fee_params.reconciliation_tolerance_stroops` is reported as a
+/// [`FeeComponentDiscrepancy`].
+///
+/// This function always runs — it is meant to be called on every fee
+/// analysis result.
+pub fn reconcile_fee_analysis(
+    breakdown: &FeeBreakdown,
+    fee_params: &NetworkFeeParams,
+) -> FeeReconciliation {
+    // Recompute expected total from components.
+    let expected_total = breakdown
+        .inclusion_fee
+        .saturating_add(breakdown.resource_fee)
+        .saturating_add(fee_params.inclusion_surcharge);
+
+    let actual_total = breakdown.total_charged_fee;
+    let tolerance = fee_params.reconciliation_tolerance_stroops;
+
+    let mut discrepancies: Vec<FeeComponentDiscrepancy> = Vec::new();
+
+    // Check the total.
+    let total_delta = actual_total - expected_total;
+    if total_delta.abs() > tolerance {
+        discrepancies.push(FeeComponentDiscrepancy {
+            component: FeeComponent::Total,
+            expected: expected_total,
+            actual: actual_total,
+            delta: total_delta,
+        });
+    }
+
+    // For Soroban transactions, check sub-components when the resource fee is
+    // non-zero.
+    if breakdown.resource_fee > 0 {
+        // Expected resource fee = non_refundable + refundable_resource + rent.
+        let expected_resource = breakdown
+            .non_refundable_fee
+            .saturating_add(breakdown.refundable_resource_fee)
+            .saturating_add(
+                breakdown
+                    .refundable_fee
+                    .saturating_sub(breakdown.refundable_resource_fee),
+            );
+        let resource_delta = breakdown.resource_fee - expected_resource;
+        if resource_delta.abs() > tolerance {
+            discrepancies.push(FeeComponentDiscrepancy {
+                component: FeeComponent::NonRefundableResource,
+                expected: expected_resource,
+                actual: breakdown.resource_fee,
+                delta: resource_delta,
+            });
+        }
+
+        // Refundable sub-component: refundable_fee should equal
+        // refundable_resource_fee + rent_fee_charged.
+        let rent = breakdown
+            .refundable_fee
+            .saturating_sub(breakdown.refundable_resource_fee);
+        let expected_refundable = breakdown.refundable_resource_fee.saturating_add(rent);
+        let refundable_delta = breakdown.refundable_fee - expected_refundable;
+        if refundable_delta.abs() > tolerance {
+            discrepancies.push(FeeComponentDiscrepancy {
+                component: FeeComponent::RefundableResource,
+                expected: expected_refundable,
+                actual: breakdown.refundable_fee,
+                delta: refundable_delta,
+            });
+        }
+    }
+
+    // Emit warnings to the tracing layer for each discrepancy.
+    for d in &discrepancies {
+        tracing::warn!("{}", d.warning_message());
+    }
+
+    let within_tolerance = discrepancies.is_empty();
+    FeeReconciliation {
+        expected_total,
+        actual_total,
+        within_tolerance,
+        discrepancies,
+    }
+}
+
+/// Full fee analysis: breakdown + attribution + reconciliation in one call.
+///
+/// Uses the default testnet fee parameters when no network config is supplied.
+/// Pass a [`NetworkFeeParams`] from [`crate::network::config::NetworkConfig`]
+/// for network-accurate reconciliation.
+pub fn analyze_fee_full(
+    tx_data: &serde_json::Value,
+    fee_params: &NetworkFeeParams,
+) -> AnalyzedFeeBreakdown {
+    let with_attribution = analyze_fee_breakdown_with_attribution(tx_data);
+    let reconciliation = reconcile_fee_analysis(&with_attribution.base, fee_params);
+
+    AnalyzedFeeBreakdown {
+        breakdown: with_attribution.base,
+        resource_costs: with_attribution.resource_costs,
+        most_expensive_resource: with_attribution.most_expensive_resource,
+        reconciliation,
     }
 }
 
@@ -354,6 +553,7 @@ fn parse_resource_fee_from_meta(tx_data: &serde_json::Value) -> (i64, i64, i64, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::report::FeeBreakdown;
     use crate::xdr::codec::XdrCodec;
     use stellar_xdr::curr::{
         ExtensionPoint, Memo, MuxedAccount, Preconditions, SequenceNumber, SorobanTransactionMeta,
@@ -654,5 +854,284 @@ mod tests {
         assert_eq!(mem, 5000);
         assert_eq!(read, 2000);
         assert_eq!(write, 1000);
+    }
+
+    // ─── Reconciliation fixture tests ────────────────────────────────────────
+
+    /// Fixture: non-Soroban tx where inclusion_fee == total_charged_fee.
+    /// Components should reconcile exactly (delta == 0, within_tolerance).
+    #[test]
+    fn reconcile_exact_non_soroban_fee() {
+        use crate::network::config::NetworkFeeParams;
+
+        let breakdown = FeeBreakdown {
+            total_charged_fee: 200,
+            inclusion_fee: 200,
+            resource_fee: 0,
+            refundable_resource_fee: 0,
+            refundable_fee: 0,
+            non_refundable_fee: 0,
+            bid_fee: Some(300),
+        };
+
+        let params = NetworkFeeParams::testnet();
+        let result = reconcile_fee_analysis(&breakdown, &params);
+
+        assert!(result.within_tolerance, "exact match should be within tolerance");
+        assert!(result.discrepancies.is_empty());
+        assert_eq!(result.expected_total, 200);
+        assert_eq!(result.actual_total, 200);
+    }
+
+    /// Fixture: Soroban tx where all components sum exactly to total_charged_fee.
+    /// No discrepancy should be reported.
+    #[test]
+    fn reconcile_exact_soroban_fee() {
+        use crate::network::config::NetworkFeeParams;
+        use stellar_xdr::curr::{
+            ExtensionPoint, Memo, MuxedAccount, Preconditions, SequenceNumber,
+            SorobanTransactionMeta, SorobanTransactionMetaExt, SorobanTransactionMetaExtV1,
+            Transaction, TransactionEnvelope, TransactionExt, TransactionMeta, TransactionMetaV3,
+            TransactionResult, TransactionResultResult, TransactionV1Envelope, Uint256,
+        };
+
+        let tx = Transaction {
+            source_account: MuxedAccount::Ed25519(Uint256([0; 32])),
+            fee: 500,
+            seq_num: SequenceNumber(1),
+            cond: Preconditions::None,
+            memo: Memo::None,
+            operations: vec![].try_into().unwrap(),
+            ext: TransactionExt::V0,
+        };
+        let envelope = TransactionEnvelope::Tx(TransactionV1Envelope {
+            tx,
+            signatures: vec![].try_into().unwrap(),
+        });
+        let envelope_xdr = envelope.to_xdr_base64().unwrap();
+
+        // total = 100 (inclusion) + 100 (non_refundable) + 200 (refundable) + 50 (rent) = 450
+        let result = TransactionResult {
+            fee_charged: 450,
+            result: TransactionResultResult::TxSuccess(vec![].try_into().unwrap()),
+            ext: stellar_xdr::curr::TransactionResultExt::V0,
+        };
+        let result_xdr = result.to_xdr_base64().unwrap();
+
+        let meta = TransactionMeta::V3(TransactionMetaV3 {
+            ext: ExtensionPoint::V0,
+            tx_changes_before: vec![].try_into().unwrap(),
+            operations: vec![].try_into().unwrap(),
+            tx_changes_after: vec![].try_into().unwrap(),
+            soroban_meta: Some(SorobanTransactionMeta {
+                ext: SorobanTransactionMetaExt::V1(SorobanTransactionMetaExtV1 {
+                    ext: ExtensionPoint::V0,
+                    total_non_refundable_resource_fee_charged: 100,
+                    total_refundable_resource_fee_charged: 200,
+                    rent_fee_charged: 50,
+                }),
+                events: vec![].try_into().unwrap(),
+                return_value: stellar_xdr::curr::ScVal::Void,
+                diagnostic_events: vec![].try_into().unwrap(),
+            }),
+        });
+        let meta_xdr = meta.to_xdr_base64().unwrap();
+
+        let tx_data = serde_json::json!({
+            "envelopeXdr": envelope_xdr,
+            "resultXdr": result_xdr,
+            "resultMetaXdr": meta_xdr,
+        });
+
+        let params = NetworkFeeParams::testnet();
+        let full = analyze_fee_full(&tx_data, &params);
+
+        assert!(
+            full.reconciliation.within_tolerance,
+            "exact Soroban fee should reconcile without discrepancies: {:?}",
+            full.reconciliation.discrepancies
+        );
+        assert_eq!(full.reconciliation.expected_total, 450);
+        assert_eq!(full.reconciliation.actual_total, 450);
+    }
+
+    /// Fixture: Soroban tx where the actual charged fee differs from the sum of
+    /// decoded components by more than the tolerance.  A Total discrepancy must
+    /// be emitted.
+    #[test]
+    fn reconcile_discrepant_soroban_fee_emits_warning() {
+        use crate::network::config::NetworkFeeParams;
+
+        // Manufacture a breakdown where total_charged != inclusion + resource.
+        // inclusion = 100, resource = 350, sum = 450, but actual = 500.
+        let breakdown = FeeBreakdown {
+            total_charged_fee: 500,   // actual charged
+            inclusion_fee: 100,       // decoded
+            resource_fee: 350,        // decoded (non_ref=100 + ref=200 + rent=50)
+            refundable_resource_fee: 200,
+            refundable_fee: 250,      // 200 refundable + 50 rent
+            non_refundable_fee: 100,
+            bid_fee: Some(600),
+        };
+
+        let params = NetworkFeeParams::testnet(); // tolerance = 1 stroop
+        let result = reconcile_fee_analysis(&breakdown, &params);
+
+        assert!(
+            !result.within_tolerance,
+            "discrepant fee should NOT be within tolerance"
+        );
+
+        let total_disc = result
+            .discrepancies
+            .iter()
+            .find(|d| d.component == FeeComponent::Total);
+
+        assert!(total_disc.is_some(), "a Total discrepancy should be reported");
+        let d = total_disc.unwrap();
+        assert_eq!(d.expected, 450);  // inclusion(100) + resource(350)
+        assert_eq!(d.actual, 500);
+        assert_eq!(d.delta, 50);      // overcharged by 50 stroops
+    }
+
+    /// Fixture: discrepancy just within the configured tolerance is NOT reported.
+    #[test]
+    fn reconcile_within_custom_tolerance_is_silent() {
+        use crate::network::config::NetworkFeeParams;
+
+        let breakdown = FeeBreakdown {
+            total_charged_fee: 202,   // 2 stroops over expected
+            inclusion_fee: 200,
+            resource_fee: 0,
+            refundable_resource_fee: 0,
+            refundable_fee: 0,
+            non_refundable_fee: 0,
+            bid_fee: None,
+        };
+
+        // tolerance of 5 stroops — 2-stroop delta should pass silently.
+        let params = NetworkFeeParams {
+            base_fee_per_op: 100,
+            inclusion_surcharge: 0,
+            reconciliation_tolerance_stroops: 5,
+        };
+        let result = reconcile_fee_analysis(&breakdown, &params);
+
+        assert!(
+            result.within_tolerance,
+            "2-stroop delta should be within 5-stroop tolerance"
+        );
+        assert!(result.discrepancies.is_empty());
+    }
+
+    /// Fixture: inclusion surcharge from network params is included in the
+    /// expected total, so a tx that matches exactly (including the surcharge)
+    /// passes without a discrepancy.
+    #[test]
+    fn reconcile_accounts_for_inclusion_surcharge() {
+        use crate::network::config::NetworkFeeParams;
+
+        // Network charges a 10-stroop surcharge on top of the decoded components.
+        let params = NetworkFeeParams {
+            base_fee_per_op: 100,
+            inclusion_surcharge: 10,
+            reconciliation_tolerance_stroops: 1,
+        };
+
+        // actual = inclusion(100) + resource(0) + surcharge(10) = 110
+        let breakdown = FeeBreakdown {
+            total_charged_fee: 110,
+            inclusion_fee: 100,
+            resource_fee: 0,
+            refundable_resource_fee: 0,
+            refundable_fee: 0,
+            non_refundable_fee: 0,
+            bid_fee: None,
+        };
+
+        let result = reconcile_fee_analysis(&breakdown, &params);
+
+        assert!(
+            result.within_tolerance,
+            "fee including surcharge should reconcile: {:?}",
+            result.discrepancies
+        );
+        assert_eq!(result.expected_total, 110);
+    }
+
+    /// Fixture: analyze_fee_full returns reconciliation alongside attribution.
+    #[test]
+    fn analyze_fee_full_returns_reconciliation() {
+        use crate::network::config::NetworkFeeParams;
+        use stellar_xdr::curr::{
+            ExtensionPoint, Memo, MuxedAccount, Preconditions, SequenceNumber,
+            SorobanTransactionMeta, SorobanTransactionMetaExt, SorobanTransactionMetaExtV1,
+            Transaction, TransactionEnvelope, TransactionExt, TransactionMeta, TransactionMetaV3,
+            TransactionResult, TransactionResultResult, TransactionV1Envelope, Uint256,
+        };
+
+        let tx = Transaction {
+            source_account: MuxedAccount::Ed25519(Uint256([0; 32])),
+            fee: 500,
+            seq_num: SequenceNumber(1),
+            cond: Preconditions::None,
+            memo: Memo::None,
+            operations: vec![].try_into().unwrap(),
+            ext: TransactionExt::V0,
+        };
+        let envelope = TransactionEnvelope::Tx(TransactionV1Envelope {
+            tx,
+            signatures: vec![].try_into().unwrap(),
+        });
+        let envelope_xdr = envelope.to_xdr_base64().unwrap();
+
+        let result_xdr = TransactionResult {
+            fee_charged: 450,
+            result: TransactionResultResult::TxSuccess(vec![].try_into().unwrap()),
+            ext: stellar_xdr::curr::TransactionResultExt::V0,
+        }
+        .to_xdr_base64()
+        .unwrap();
+
+        let meta = TransactionMeta::V3(TransactionMetaV3 {
+            ext: ExtensionPoint::V0,
+            tx_changes_before: vec![].try_into().unwrap(),
+            operations: vec![].try_into().unwrap(),
+            tx_changes_after: vec![].try_into().unwrap(),
+            soroban_meta: Some(SorobanTransactionMeta {
+                ext: SorobanTransactionMetaExt::V1(SorobanTransactionMetaExtV1 {
+                    ext: ExtensionPoint::V0,
+                    total_non_refundable_resource_fee_charged: 100,
+                    total_refundable_resource_fee_charged: 200,
+                    rent_fee_charged: 50,
+                }),
+                events: vec![].try_into().unwrap(),
+                return_value: stellar_xdr::curr::ScVal::Void,
+                diagnostic_events: vec![].try_into().unwrap(),
+            }),
+        });
+        let meta_xdr = meta.to_xdr_base64().unwrap();
+
+        let tx_data = serde_json::json!({
+            "envelopeXdr": envelope_xdr,
+            "resultXdr": result_xdr,
+            "resultMetaXdr": meta_xdr,
+            "resourcesConsumed": {
+                "cpuInstructions": 3000,
+                "memoryBytes": 1000,
+                "readBytes": 500,
+                "writeBytes": 500,
+            },
+        });
+
+        let full = analyze_fee_full(&tx_data, &NetworkFeeParams::testnet());
+
+        // Reconciliation runs and passes for the exact fixture.
+        assert!(full.reconciliation.within_tolerance);
+        assert_eq!(full.reconciliation.expected_total, 450);
+
+        // Attribution is still populated.
+        assert!(!full.resource_costs.is_empty());
+        assert_eq!(full.most_expensive_resource, Some(ResourceType::StorageWrite));
     }
 }
