@@ -1,4 +1,4 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { replayRateLimiter } from "../middleware/rate-limiter";
 import { replayIdempotencyMiddleware } from "../middleware/idempotency";
 import { errorEnvelope } from "../middleware/error-handler";
@@ -76,12 +76,15 @@ export async function replayRoutes(app: FastifyInstance) {
 
   app.get("/replay/:jobId", { preHandler: [replayRateLimiter] }, async (request, reply) => {
     const { jobId } = request.params as { jobId: string };
+    const traceId = (request as any).traceId as string | undefined;
+
     const job = await replayQueue.getJob(jobId);
 
     if (!job) {
       return reply.status(404).send({
         error: `Replay job '${jobId}' not found`,
         statusCode: 404,
+        trace_id: traceId,
       });
     }
 
@@ -94,6 +97,7 @@ export async function replayRoutes(app: FastifyInstance) {
       progress,
       result: job.returnvalue || null,
       failedReason: job.failedReason || null,
+      trace_id: traceId,
     };
   });
 }

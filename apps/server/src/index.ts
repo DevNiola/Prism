@@ -51,6 +51,11 @@ const server = Fastify({
 });
 
 // ---------------------------------------------------------------------------
+// Distributed Tracing: trace ID propagation (issue #674)
+// ---------------------------------------------------------------------------
+registerTraceContext(server);
+
+// ---------------------------------------------------------------------------
 // Distributed Tracing: Return X-Request-ID header on all responses
 // ---------------------------------------------------------------------------
 server.addHook("onSend", async (request, reply) => {
