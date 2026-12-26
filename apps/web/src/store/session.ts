@@ -3,13 +3,8 @@ import { persist } from "zustand/middleware";
 import type { DiagnosticReport } from "@/lib/types";
 import type { Network } from "@/lib/types";
 
-export type SessionView = "diagnose" | "lookup" | "trace";
-
-export interface SessionLocation {
-  txHash: string | null;
-  network: Network;
-  view: SessionView;
-}
+const MAX_HISTORY = 50;
+const COALESCE_MS = 300;
 
 export interface HistoryEntry {
   id: string;
@@ -19,17 +14,19 @@ export interface HistoryEntry {
   errorName: string;
   errorCategory: string;
   report: DiagnosticReport;
-  pinned?: boolean;
 }
 
-interface SessionState extends SessionLocation {
-  hasHydrated: boolean;
+export interface WhatIfSnapshot {
+  args: string[];
+  network: Network;
+  timestamp: number;
+}
+
+interface SessionState {
+  // ── existing state ──────────────────────────────────────────────────────
+  txHash: string | null;
   report: DiagnosticReport | null;
   history: HistoryEntry[];
-  replayCancelIntent: { txHash: string; requestedAt: number } | null;
-  recordReplayCancel: (txHash: string) => void;
-  setHasHydrated: (hasHydrated: boolean) => void;
-  setSessionLocation: (location: SessionLocation) => void;
   setTxHash: (hash: string) => void;
   setReport: (report: DiagnosticReport) => void;
   addToHistory: (
@@ -37,31 +34,30 @@ interface SessionState extends SessionLocation {
     network: Network,
     report: DiagnosticReport
   ) => void;
-  togglePin: (id: string) => void;
-  removeFromHistory: (id: string) => void;
   clearHistory: () => void;
   clear: () => void;
+
+  // ── what-if state ────────────────────────────────────────────────────────
+  whatIfArgs: string[];
+  whatIfNetwork: Network;
+  undoStack: WhatIfSnapshot[];
+  redoStack: WhatIfSnapshot[];
+  canUndo: boolean;
+  canRedo: boolean;
+
+  setWhatIfArgs: (args: string[], network: Network) => void;
+  undo: () => void;
+  redo: () => void;
+  resetWhatIf: () => void;
 }
 
 export const useSessionStore = create<SessionState>()(
   persist(
     (set) => ({
-      hasHydrated: false,
+      // ── existing state ───────────────────────────────────────────────────
       txHash: null,
-      network: "testnet",
-      view: "diagnose",
-      setSessionLocation: (location) => set((state) => ({
-        ...location,
-        report: state.txHash === location.txHash && state.network === location.network
-          ? state.report
-          : null,
-      })),
       report: null,
       history: [],
-      replayCancelIntent: null,
-      recordReplayCancel: (txHash) =>
-        set({ replayCancelIntent: { txHash, requestedAt: Date.now() } }),
-      setHasHydrated: (hasHydrated) => set({ hasHydrated }),
 
       setTxHash: (hash) => set({ txHash: hash }),
 
@@ -77,77 +73,121 @@ export const useSessionStore = create<SessionState>()(
             errorName: report.error_name,
             errorCategory: report.error_category,
             report,
-            pinned: false,
           };
-
-          // Deduplicate by txHash — keep the newest occurrence, then limit to 10
           const filtered = state.history.filter((h) => h.txHash !== txHash);
           const updated = [entry, ...filtered].slice(0, 10);
-
           return { history: updated };
         }),
 
-      togglePin: (id) =>
-        set((state) => ({
-          history: state.history.map((h) =>
-            h.id === id ? { ...h, pinned: !h.pinned } : h
-          ),
-        })),
-
-      removeFromHistory: (id) =>
-        set((state) => ({
-          history: state.history.filter((h) => h.id !== id),
-        })),
-
       clearHistory: () => set({ history: [] }),
 
-      clear: () => set({ txHash: null, report: null, replayCancelIntent: null }),
+      clear: () => set({ txHash: null, report: null }),
+
+      // ── what-if state ────────────────────────────────────────────────────
+      whatIfArgs: [],
+      whatIfNetwork: "mainnet",
+      undoStack: [],
+      redoStack: [],
+      canUndo: false,
+      canRedo: false,
+
+      setWhatIfArgs: (args, network) =>
+        set((state) => {
+          const now = Date.now();
+          const snapshot: WhatIfSnapshot = {
+            args: state.whatIfArgs,
+            network: state.whatIfNetwork,
+            timestamp: now,
+          };
+
+          let newUndoStack = [...state.undoStack];
+
+          // Coalesce: if the last pushed snapshot is within COALESCE_MS, replace it
+          const last = newUndoStack[newUndoStack.length - 1];
+          if (last && now - last.timestamp < COALESCE_MS) {
+            newUndoStack[newUndoStack.length - 1] = snapshot;
+          } else {
+            newUndoStack.push(snapshot);
+            if (newUndoStack.length > MAX_HISTORY) {
+              newUndoStack = newUndoStack.slice(newUndoStack.length - MAX_HISTORY);
+            }
+          }
+
+          return {
+            whatIfArgs: args,
+            whatIfNetwork: network,
+            undoStack: newUndoStack,
+            redoStack: [],
+            canUndo: newUndoStack.length > 0,
+            canRedo: false,
+          };
+        }),
+
+      undo: () =>
+        set((state) => {
+          if (state.undoStack.length === 0) return {};
+
+          const newUndoStack = [...state.undoStack];
+          const previous = newUndoStack.pop()!;
+
+          const currentSnapshot: WhatIfSnapshot = {
+            args: state.whatIfArgs,
+            network: state.whatIfNetwork,
+            timestamp: Date.now(),
+          };
+          const newRedoStack = [...state.redoStack, currentSnapshot];
+
+          return {
+            whatIfArgs: previous.args,
+            whatIfNetwork: previous.network,
+            undoStack: newUndoStack,
+            redoStack: newRedoStack,
+            canUndo: newUndoStack.length > 0,
+            canRedo: true,
+          };
+        }),
+
+      redo: () =>
+        set((state) => {
+          if (state.redoStack.length === 0) return {};
+
+          const newRedoStack = [...state.redoStack];
+          const next = newRedoStack.pop()!;
+
+          const currentSnapshot: WhatIfSnapshot = {
+            args: state.whatIfArgs,
+            network: state.whatIfNetwork,
+            timestamp: Date.now(),
+          };
+          let newUndoStack = [...state.undoStack, currentSnapshot];
+          if (newUndoStack.length > MAX_HISTORY) {
+            newUndoStack = newUndoStack.slice(newUndoStack.length - MAX_HISTORY);
+          }
+
+          return {
+            whatIfArgs: next.args,
+            whatIfNetwork: next.network,
+            undoStack: newUndoStack,
+            redoStack: newRedoStack,
+            canUndo: true,
+            canRedo: newRedoStack.length > 0,
+          };
+        }),
+
+      resetWhatIf: () =>
+        set({
+          whatIfArgs: [],
+          whatIfNetwork: "mainnet",
+          undoStack: [],
+          redoStack: [],
+          canUndo: false,
+          canRedo: false,
+        }),
     }),
     {
       name: "prism-session",
-      // Only persist history to localStorage; keep active session in memory
+      // Only persist history; keep what-if state and undo/redo stacks in memory
       partialize: (state) => ({ history: state.history }),
-      onRehydrateStorage: () => (state) => {
-        state?.setHasHydrated(true);
-      },
     }
   )
 );
-
-/**
- * Serializes transaction hash and network into URL search params for session sharing.
- */
-export function serializeSessionToUrl(
-  txHash: string,
-  network: Network,
-  baseUrl?: string
-): string {
-  const base =
-    baseUrl ||
-    (typeof window !== "undefined"
-      ? window.location.href
-      : "https://prism.stellar.org/decode");
-  const url = new URL(base);
-  url.searchParams.set("tx", txHash);
-  url.searchParams.set("network", network);
-  return url.toString();
-}
-
-/**
- * Parses shared session query params from a search string or URL.
- */
-export function parseSessionFromUrl(searchOrUrl: string): {
-  tx: string | null;
-  network: Network | null;
-} {
-  try {
-    const searchParams = searchOrUrl.startsWith("http")
-      ? new URL(searchOrUrl).searchParams
-      : new URLSearchParams(searchOrUrl);
-    const tx = searchParams.get("tx") || searchParams.get("txHash");
-    const network = (searchParams.get("network") as Network) || null;
-    return { tx, network };
-  } catch {
-    return { tx: null, network: null };
-  }
-}

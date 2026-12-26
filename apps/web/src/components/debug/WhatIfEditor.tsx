@@ -1,144 +1,230 @@
 "use client";
 
-import { useId, useState } from "react";
-import type { DecodedScValArgument, DiagnosticReport } from "@/lib/types";
-import { parseScValJson } from "@/lib/wasm";
-import GlossaryTerm from "@/components/shared/GlossaryTerm";
+import { useEffect, useState, useCallback } from "react";
+import { useSessionStore } from "@/store/session";
+import type { Network } from "@/lib/types";
 
-export type WhatIfField = DecodedScValArgument;
+const NETWORKS: Network[] = ["mainnet", "testnet", "futurenet", "custom"];
 
-const NO_FIELDS: WhatIfField[] = [];
+export default function WhatIfEditor() {
+  const {
+    whatIfArgs,
+    whatIfNetwork,
+    undoStack,
+    redoStack,
+    canUndo,
+    canRedo,
+    setWhatIfArgs,
+    undo,
+    redo,
+    resetWhatIf,
+  } = useSessionStore();
 
-interface WhatIfEditorProps {
-  fields?: WhatIfField[];
-  report?: DiagnosticReport | null;
-  onResimulate: (values: Record<string, string>) => void | Promise<void>;
-}
+  // Local draft — synced from store but edited locally before committing
+  const [draftArgs, setDraftArgs] = useState<string[]>(
+    whatIfArgs.length > 0 ? whatIfArgs : ["", "", ""]
+  );
+  const [draftNetwork, setDraftNetwork] = useState<Network>(whatIfNetwork);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
-function getInitialValues(fields: WhatIfField[]) {
-  return Object.fromEntries(fields.map((field) => [field.name, field.value ?? ""]));
-}
+  // Keep local draft in sync when store changes (e.g. after undo/redo)
+  useEffect(() => {
+    setDraftArgs(whatIfArgs.length > 0 ? whatIfArgs : ["", "", ""]);
+    setDraftNetwork(whatIfNetwork);
+  }, [whatIfArgs, whatIfNetwork]);
 
-export default function WhatIfEditor({
-  fields: providedFields,
-  report,
-  onResimulate,
-}: WhatIfEditorProps) {
-  const fields = providedFields ?? report?.transaction_context?.decoded_arguments ?? NO_FIELDS;
-  const id = useId();
-  const [draft, setDraft] = useState<{
-    report: DiagnosticReport | null | undefined;
-    values: Record<string, string>;
-  }>({ report, values: {} });
-  const [submitting, setSubmitting] = useState(false);
-  const [submitError, setSubmitError] = useState<string | null>(null);
+  // Commit current draft to the store
+  const commit = useCallback(
+    (args: string[], network: Network) => {
+      setWhatIfArgs(args, network);
+    },
+    [setWhatIfArgs]
+  );
 
-  const edits = draft.report === report ? draft.values : {};
-  const values = { ...getInitialValues(fields), ...edits };
+  const handleArgChange = (index: number, value: string) => {
+    const updated = [...draftArgs];
+    updated[index] = value;
+    setDraftArgs(updated);
+    commit(updated, draftNetwork);
+  };
 
-  const argumentsWithValidation = fields.map((field) => {
-    try {
-      const scVal = parseScValJson(values[field.name] ?? "", field.type);
-      return { field, scVal, error: null };
-    } catch (error) {
-      return {
-        field,
-        scVal: null,
-        error: error instanceof Error ? error.message : "Unable to parse argument.",
-      };
-    }
-  });
-  const isValid = fields.length > 0 && argumentsWithValidation.every(({ error }) => !error);
+  const handleNetworkChange = (network: Network) => {
+    setDraftNetwork(network);
+    commit(draftArgs, network);
+  };
 
-  async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!isValid || submitting) return;
+  const handleAddArg = () => {
+    const updated = [...draftArgs, ""];
+    setDraftArgs(updated);
+    commit(updated, draftNetwork);
+  };
 
-    setSubmitting(true);
-    setSubmitError(null);
-    try {
-      await onResimulate(Object.fromEntries(fields.map(({ name }) => [name, values[name]])));
-    } catch (error) {
-      setSubmitError(
-        error instanceof Error ? error.message : "Re-simulation failed.",
-      );
-    } finally {
-      setSubmitting(false);
-    }
-  }
+  const handleRemoveArg = (index: number) => {
+    const updated = draftArgs.filter((_, i) => i !== index);
+    setDraftArgs(updated);
+    commit(updated, draftNetwork);
+  };
+
+  const handleReset = () => {
+    resetWhatIf();
+    setDraftArgs(["", "", ""]);
+    setDraftNetwork("mainnet");
+  };
+
+  // Keyboard shortcuts: Cmd/Ctrl+Z → undo, Cmd/Ctrl+Shift+Z → redo
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      if (!mod) return;
+
+      if (e.key === "z" && !e.shiftKey) {
+        e.preventDefault();
+        if (canUndo) undo();
+      } else if ((e.key === "z" && e.shiftKey) || e.key === "y") {
+        e.preventDefault();
+        if (canRedo) redo();
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [canUndo, canRedo, undo, redo]);
+
+  const totalSteps = undoStack.length + 1;
+  const currentStep = undoStack.length + 1;
 
   return (
-    <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
-      <h2 className="mb-4 text-lg font-semibold text-slate-900">What-if inputs</h2>
-      {fields.length === 0 ? (
-        <p className="text-sm text-slate-600">No editable inputs are available.</p>
-      ) : (
-        <form onSubmit={handleSubmit} noValidate className="space-y-4">
-          {argumentsWithValidation.map(({ field, scVal, error }, index) => {
-            const inputId = `${id}-argument-${index}`;
-            const errorId = `${inputId}-error`;
+    <div className="rounded-xl border border-slate-800 bg-slate-900 text-sm text-slate-200">
+      {/* Header */}
+      <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
+        <h2 className="font-semibold text-violet-400">What-If Editor</h2>
+        <span className="text-xs text-slate-500">
+          Step {currentStep} of {totalSteps + redoStack.length}
+        </span>
+      </div>
 
-            return (
-              <div key={field.name}>
-                <label
-                  htmlFor={inputId}
-                  className="mb-1 block text-sm font-medium text-slate-800"
-                >
-                  {field.label ?? field.name}
-                  <span className="ml-2 font-mono text-xs text-slate-500">
-                    {field.type}
-                  </span>
-                </label>
-                <textarea
-                  id={inputId}
-                  rows={field.type === "vec" || field.type === "map" ? 4 : 1}
-                  spellCheck={false}
-                  value={values[field.name] ?? ""}
-                  onChange={(event) =>
-                    setDraft({
-                      report,
-                      values: { ...edits, [field.name]: event.target.value },
-                    })
-                  }
-                  aria-invalid={Boolean(error)}
-                  aria-describedby={error ? errorId : undefined}
-                  className={`w-full rounded-md border px-3 py-2 text-sm text-slate-900 outline-none focus:ring-2 ${
-                    error
-                      ? "border-red-400 focus:ring-red-200"
-                      : "border-slate-300 focus:ring-indigo-200"
-                  }`}
-                />
-                {scVal && (
-                  <details open className="mt-2 text-xs text-slate-600">
-                    <summary className="cursor-pointer">
-                      <GlossaryTerm slug="scval">ScVal preview</GlossaryTerm>
-                    </summary>
-                    <pre className="mt-1 max-h-48 overflow-auto rounded bg-slate-100 p-2">{JSON.stringify(scVal, null, 2)}</pre>
-                  </details>
-                )}
-                {error && (
-                  <p id={errorId} className="mt-1 text-sm text-red-700" role="alert">
-                    {error}
-                  </p>
-                )}
-              </div>
-            );
-          })}
+      {/* Toolbar */}
+      <div className="flex items-center gap-2 border-b border-slate-800 px-4 py-2">
+        <button
+          onClick={undo}
+          disabled={!canUndo}
+          title="Undo (Cmd/Ctrl+Z)"
+          className="flex items-center gap-1 rounded px-2 py-1 text-xs font-medium transition-colors
+            disabled:cursor-not-allowed disabled:opacity-40
+            enabled:hover:bg-slate-700 enabled:text-slate-200 disabled:text-slate-500"
+        >
+          ↩ Undo
+        </button>
+        <button
+          onClick={redo}
+          disabled={!canRedo}
+          title="Redo (Cmd/Ctrl+Shift+Z)"
+          className="flex items-center gap-1 rounded px-2 py-1 text-xs font-medium transition-colors
+            disabled:cursor-not-allowed disabled:opacity-40
+            enabled:hover:bg-slate-700 enabled:text-slate-200 disabled:text-slate-500"
+        >
+          ↪ Redo
+        </button>
+        <div className="flex-1" />
+        <button
+          onClick={handleReset}
+          className="rounded px-2 py-1 text-xs font-medium text-slate-400 transition-colors hover:bg-slate-700 hover:text-slate-200"
+        >
+          Reset
+        </button>
+      </div>
 
-          {submitError && (
-            <p className="text-sm text-red-700" role="alert">
-              {submitError}
-            </p>
-          )}
+      {/* Network selector */}
+      <div className="border-b border-slate-800 px-4 py-3">
+        <label className="mb-1.5 block text-xs font-medium text-slate-400">
+          Network
+        </label>
+        <div className="flex gap-2">
+          {NETWORKS.map((n) => (
+            <button
+              key={n}
+              onClick={() => handleNetworkChange(n)}
+              className={`rounded px-3 py-1 text-xs font-medium capitalize transition-colors ${
+                draftNetwork === n
+                  ? "bg-violet-600 text-white"
+                  : "bg-slate-800 text-slate-400 hover:bg-slate-700 hover:text-slate-200"
+              }`}
+            >
+              {n}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Arguments */}
+      <div className="px-4 py-3">
+        <div className="mb-2 flex items-center justify-between">
+          <label className="text-xs font-medium text-slate-400">
+            Arguments
+          </label>
           <button
-            type="submit"
-            disabled={!isValid || submitting}
-            className="rounded-md bg-indigo-700 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-800 disabled:cursor-not-allowed disabled:opacity-50"
+            onClick={handleAddArg}
+            className="rounded px-2 py-0.5 text-xs font-medium text-violet-400 transition-colors hover:bg-slate-800"
           >
-            {submitting ? "Re-simulating..." : "Re-simulate"}
+            + Add
           </button>
-        </form>
-      )}
-    </section>
+        </div>
+        <div className="space-y-2">
+          {draftArgs.map((arg, i) => (
+            <div key={i} className="flex items-center gap-2">
+              <span className="w-6 shrink-0 text-right text-xs text-slate-600">
+                {i + 1}
+              </span>
+              <input
+                type="text"
+                value={arg}
+                onChange={(e) => handleArgChange(i, e.target.value)}
+                placeholder={`arg[${i}]`}
+                className="flex-1 rounded border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs
+                  text-slate-200 placeholder-slate-600 outline-none transition-colors
+                  focus:border-violet-500 focus:ring-1 focus:ring-violet-500/30"
+              />
+              <button
+                onClick={() => handleRemoveArg(i)}
+                disabled={draftArgs.length <= 1}
+                className="shrink-0 rounded px-1.5 py-1 text-xs text-slate-600 transition-colors
+                  hover:bg-slate-800 hover:text-red-400 disabled:cursor-not-allowed disabled:opacity-30"
+                title="Remove argument"
+              >
+                ✕
+              </button>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Keyboard shortcuts section */}
+      <div className="border-t border-slate-800 px-4 py-2">
+        <button
+          onClick={() => setShortcutsOpen((o) => !o)}
+          className="flex w-full items-center justify-between text-xs text-slate-500 transition-colors hover:text-slate-300"
+        >
+          <span>⌨️ Keyboard Shortcuts</span>
+          <span>{shortcutsOpen ? "▲" : "▼"}</span>
+        </button>
+        {shortcutsOpen && (
+          <div className="mt-2 space-y-1 rounded-lg bg-slate-800/60 px-3 py-2">
+            <ShortcutRow keys="Cmd/Ctrl + Z" label="Undo last argument edit" />
+            <ShortcutRow keys="Cmd/Ctrl + Shift + Z" label="Redo" />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ShortcutRow({ keys, label }: { keys: string; label: string }) {
+  return (
+    <div className="flex items-center justify-between gap-4">
+      <code className="rounded bg-slate-700 px-1.5 py-0.5 text-[11px] text-violet-300">
+        {keys}
+      </code>
+      <span className="text-xs text-slate-400">{label}</span>
+    </div>
   );
 }

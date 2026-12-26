@@ -1,63 +1,96 @@
 "use client";
 
-import { useEffect, useRef } from "react";
-import type { RefObject } from "react";
+import { useSessionStore } from "@/store/session";
 
-const shortcuts = [
-  { action: "onStepOver", label: "Step over", key: "F10", shift: false },
-  { action: "onStepInto", label: "Step into", key: "F11", shift: false },
-  { action: "onStepOut", label: "Step out", key: "F11", shift: true },
-  { action: "onContinue", label: "Continue", key: "F5", shift: false },
-] as const;
+export default function StepControls() {
+  const { undoStack, redoStack, canUndo, canRedo, undo, redo } =
+    useSessionStore();
 
-type StepControlsProps = Partial<Record<(typeof shortcuts)[number]["action"], () => void>> & {
-  scopeRef?: RefObject<HTMLElement | null>;
-};
+  // The undo stack length is the number of steps we can step back through.
+  const stepBack = undo;
+  const stepForward = redo;
 
-export default function StepControls({ scopeRef, ...actions }: StepControlsProps) {
-  const controlsRef = useRef<HTMLDivElement>(null);
-  const { onStepOver, onStepInto, onStepOut, onContinue } = actions;
-
-  useEffect(() => {
-    const scope = (scopeRef ?? controlsRef).current;
-    if (!scope) return;
-    const handlers = { onStepOver, onStepInto, onStepOut, onContinue };
-
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
-      const target = event.target;
-      if (target instanceof HTMLElement && (
-        target.isContentEditable || target.closest("input, textarea, select, [role='textbox'], [role='dialog']")
-      )) return;
-
-      const shortcut = shortcuts.find(({ key, shift }) => event.key === key && event.shiftKey === shift);
-      if (!shortcut) return;
-      event.preventDefault();
-      if (!event.repeat) handlers[shortcut.action]?.();
-    }
-
-    scope.addEventListener("keydown", handleKeyDown);
-    return () => scope.removeEventListener("keydown", handleKeyDown);
-  }, [scopeRef, onStepOver, onStepInto, onStepOut, onContinue]);
+  const totalSteps = undoStack.length + 1 + redoStack.length;
+  const currentStep = undoStack.length + 1;
 
   return (
-    <div ref={controlsRef} role="group" aria-label="Replay step controls" className="flex flex-wrap gap-2">
-      {shortcuts.map(({ action, label, key, shift }) => {
-        const hint = shift ? `Shift+${key}` : key;
-        return (
-          <button
-            key={action}
-            type="button"
-            title={`${label} (${hint})`}
-            aria-keyshortcuts={hint}
-            disabled={!actions[action]}
-            onClick={actions[action]}
-            className="rounded border border-gray-300 px-2 py-1 text-sm hover:bg-gray-100 disabled:opacity-50"
-          >
-            {label}
-          </button>
-        );
-      })}
+    <div className="flex items-center gap-2 rounded-xl border border-slate-800 bg-slate-900 px-4 py-2">
+      {/* Step label */}
+      <span className="mr-2 text-xs text-slate-500">
+        Step{" "}
+        <span className="font-semibold text-slate-300">{currentStep}</span>
+        {" / "}
+        <span className="font-semibold text-slate-300">{totalSteps}</span>
+      </span>
+
+      {/* Step Back */}
+      <ControlButton
+        onClick={stepBack}
+        disabled={!canUndo}
+        title="Step Back (Cmd/Ctrl+Z)"
+        label="⟵ Step Back"
+      />
+
+      {/* Step Forward */}
+      <ControlButton
+        onClick={stepForward}
+        disabled={!canRedo}
+        title="Step Forward (Cmd/Ctrl+Shift+Z)"
+        label="Step Forward ⟶"
+      />
+
+      <div className="mx-1 h-4 w-px bg-slate-700" />
+
+      {/* Undo */}
+      <ControlButton
+        onClick={undo}
+        disabled={!canUndo}
+        title="Undo (Cmd/Ctrl+Z)"
+        label="↩ Undo"
+        accent
+      />
+
+      {/* Redo */}
+      <ControlButton
+        onClick={redo}
+        disabled={!canRedo}
+        title="Redo (Cmd/Ctrl+Shift+Z)"
+        label="↪ Redo"
+        accent
+      />
     </div>
+  );
+}
+
+interface ControlButtonProps {
+  onClick: () => void;
+  disabled: boolean;
+  title: string;
+  label: string;
+  accent?: boolean;
+}
+
+function ControlButton({
+  onClick,
+  disabled,
+  title,
+  label,
+  accent,
+}: ControlButtonProps) {
+  return (
+    <button
+      onClick={onClick}
+      disabled={disabled}
+      title={title}
+      className={`rounded px-2.5 py-1 text-xs font-medium transition-colors
+        disabled:cursor-not-allowed disabled:opacity-40
+        ${
+          accent
+            ? "enabled:bg-violet-600/20 enabled:text-violet-400 enabled:hover:bg-violet-600/40 disabled:text-slate-500"
+            : "enabled:bg-slate-800 enabled:text-slate-300 enabled:hover:bg-slate-700 disabled:text-slate-600"
+        }`}
+    >
+      {label}
+    </button>
   );
 }
