@@ -1,5 +1,6 @@
 import Link from "next/link";
 import RecentTransactions from "@/components/shared/RecentTransactions";
+import OnboardingTour from "@/components/shared/OnboardingTour";
 
 export default function Home() {
   return (
@@ -23,6 +24,9 @@ export default function Home() {
           🔍 Decode a Transaction
         </Link>
       </section>
+
+      {/* Getting-started checklist */}
+      <OnboardingTour />
 
       {/* Recent Transactions History */}
       <RecentTransactions />
