@@ -9,6 +9,9 @@ function getSessionTtl(): number {
   return (config as any).sessionTtl ?? config.cache.decodeTtl ?? 3600;
 }
 
+/** Sorted-set key that tracks all sessions ordered by creation time. */
+const SESSION_INDEX_KEY = "grat:session-index";
+
 export interface SessionMeta {
   /** Opaque unique identifier for this debug session. */
   sessionId: string;
@@ -88,6 +91,12 @@ interface StateDiffEntry {
   before?: string;
   after?: string;
   change_type: string;
+}
+
+export interface SessionHistoryPage {
+  sessions: Omit<SessionMeta, "token">[];
+  nextCursor: string | null;
+  total: number;
 }
 
 function redisKey(sessionId: string): string {
@@ -272,6 +281,7 @@ export class SessionStore {
 
   /**
    * Remove a session immediately (e.g. CLI closes the debug session).
+   * Also removes the entry from the sorted-set index.
    */
   async delete(sessionId: string): Promise<boolean> {
     const count = await cacheDel(redisKey(sessionId));

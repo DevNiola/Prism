@@ -105,6 +105,70 @@ export async function sessionRoutes(app: FastifyInstance) {
   const store = getStore(app);
 
   // ------------------------------------------------------------------
+  // GET /api/sessions
+  // List stored sessions with opaque cursor pagination and filters.
+  // Clients should treat the cursor as an opaque token.
+  //
+  // Query parameters (all optional):
+  //   cursor        – opaque page token from the previous response
+  //   limit         – page size (1–100, default 20)
+  //   network       – filter by Stellar network
+  //   errorCode     – substring match on the snapshot error field
+  //   errorSeverity – "none"|"warning"|"error"|"fatal"
+  //   from          – ISO-8601 lower bound on createdAt
+  //   to            – ISO-8601 upper bound on createdAt
+  // ------------------------------------------------------------------
+  app.get<{ Querystring: SessionHistoryQuery }>(
+    "/sessions",
+    {
+      schema: { querystring: sessionHistoryQuerySchema },
+      preHandler: [defaultRateLimiter],
+    },
+    async (request, reply) => {
+      const q = request.query;
+
+      // Validate cursor format up front to give a clean 400.
+      if (q.cursor) {
+        const decoded = decodeCursor(q.cursor);
+        if (!decoded) {
+          return reply.status(400).send({
+            statusCode: 400,
+            error: "Bad Request",
+            message: "Invalid 'cursor': value is malformed or was not issued by this server.",
+          });
+        }
+      }
+
+      // Validate date range.
+      let fromDate: Date | null = null;
+      let toDate: Date | null = null;
+      try {
+        fromDate = parseDateTime(q.from, "from");
+        toDate = parseDateTime(q.to, "to");
+        validateDateRange(fromDate, toDate);
+      } catch (err: unknown) {
+        return reply.status(400).send({
+          statusCode: 400,
+          error: "Bad Request",
+          message: err instanceof Error ? err.message : "Invalid date range",
+        });
+      }
+
+      const page = await store.list({
+        cursor: q.cursor,
+        limit: q.limit,
+        network: q.network,
+        errorCode: q.errorCode,
+        errorSeverity: q.errorSeverity,
+        from: fromDate?.toISOString(),
+        to: toDate?.toISOString(),
+      });
+
+      return reply.send(page);
+    },
+  );
+
+  // ------------------------------------------------------------------
   // POST /api/session
   // CLI registers a new debug session and receives back a sessionId +
   // secret token that it must include on subsequent authenticated calls.

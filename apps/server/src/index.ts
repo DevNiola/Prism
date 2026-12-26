@@ -219,6 +219,12 @@ server.log.info(
   "API versioning enabled",
 );
 
+// Serve the OpenAPI document at a stable URL.
+server.get("/openapi.json", async (_req, reply) => {
+  reply.header("Content-Type", "application/json");
+  return reply.send(openApiDocument);
+});
+
 // ---------------------------------------------------------------------------
 // Start
 // ---------------------------------------------------------------------------
