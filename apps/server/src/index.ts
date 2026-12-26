@@ -142,6 +142,7 @@ server.decorate("sessionStore", sessionStore);
 
 // Ensure the Redis connection is live before accepting traffic, and close it
 // cleanly when the process shuts down.
+// Flip readiness to "ready" once the server is fully started.
 server.addHook("onReady", async () => {
   // Probe Redis with a 5-second timeout. On failure the server starts in
   // degraded mode; operations fall back to in-memory storage automatically.
@@ -241,7 +242,7 @@ server.listen({ port: config.port, host: "0.0.0.0" }, (err) => {
 });
 
 // ---------------------------------------------------------------------------
-// Graceful Shutdown on SIGINT / SIGTERM
+// Graceful Shutdown on SIGINT / SIGTERM (issue #673)
 // ---------------------------------------------------------------------------
 let isShuttingDown = false;
 

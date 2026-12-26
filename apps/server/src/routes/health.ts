@@ -4,6 +4,7 @@ import { getStatus } from "../redis";
 import { replayQueue } from "../workers/queue";
 import { sorobanRpc } from "../rpc/client";
 import { defaultRateLimiter } from "../middleware/rate-limiter";
+import { getReadinessState } from "../shutdown";
 
 export const DEFAULT_PROBE_CACHE_TTL_MS = 5_000;
 
