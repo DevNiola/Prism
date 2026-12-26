@@ -1,4 +1,4 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { config } from "../config";
 import { getRedis } from "../redis";
 import { replayQueue } from "../workers/queue";
@@ -63,10 +63,11 @@ async function checkDependency<T extends object>(
 ): Promise<DependencyStatus<T>> {
   const startedAt = Date.now();
   try {
+    const details = await check();
     return {
       status: "up",
       latency_ms: Math.max(0, Date.now() - startedAt),
-      ...(await check()),
+      ...details,
     };
   } catch (error) {
     return {
@@ -200,8 +201,8 @@ export async function healthRoutes(
    * Returns 200 when ready or 503 with component-level details when degraded.
    */
   const readinessHandler = async (
-    _request: unknown,
-    reply: { status: (code: number) => { send: (body: ReadinessPayload) => unknown } },
+    _request: FastifyRequest,
+    reply: FastifyReply,
   ) => {
     const { healthy, payload } = await evaluateReadiness(cacheTtlMs);
     return reply.status(healthy ? 200 : 503).send(payload);
