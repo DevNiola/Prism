@@ -1,0 +1,313 @@
+---
+title: "Taxonomy Build Pipeline"
+description: "How TOML source files become the embedded Rust data, the web JSON, and the linter inputs — end to end."
+---
+
+## Overview
+
+The error taxonomy lives in TOML files under `crates/core/src/taxonomy/data/`. From there it flows into three outputs:
+
+```
+crates/core/src/taxonomy/data/*.toml   ← source of truth
+         │
+         ├─── cargo build  ──────────────▶  embedded Rust data (include_str! in loader.rs)
+         │
+         ├─── node scripts/build-taxonomy.js ──▶  apps/web/src/lib/contract-taxonomy.json
+         │
+         └─── bash scripts/lint_taxonomy.sh  ──▶  taxonomy_linter binary (validation only)
+```
+
+The diagram below shows all inputs and outputs:
+
+```
+┌─────────────────────────────────────────┐
+│  taxonomy/data/*.toml  (10 category     │
+│  files: budget, storage, auth, context, │
+│  value, object, crypto, contract,       │
+│  wasm, events)                          │
+└──────────────┬──────────────────────────┘
+               │
+      ┌────────┴─────────┐
+      │                  │
+      ▼                  ▼
+┌──────────────┐  ┌──────────────────────────────────────┐
+│  cargo build │  │  node scripts/build-taxonomy.js      │
+│  (Rust)      │  │  reads contract.toml (or all TOML)   │
+│              │  │  flattens to { code: entry } dict    │
+│  loader.rs   │  └──────────────┬───────────────────────┘
+│  embeds each │                 │
+│  .toml via   │                 ▼
+│  include_str │  apps/web/src/lib/contract-taxonomy.json
+│              │  (consumed by the Next.js web app)
+└──────┬───────┘
+       │
+       ▼
+  TaxonomyDatabase (in-process)
+  keyed by (ErrorCategory, code)
+  used by decode, search-error, CLI
+
+      ┌────────────────────────────────────┐
+      │  scripts/lint_taxonomy.sh          │
+      │  runs: cargo run --bin             │
+      │    taxonomy_linter -- data/        │
+      └────────────┬───────────────────────┘
+                   │
+                   ▼
+         lint report to stdout
+         exit 0 = OK, exit 1 = errors
+         (runs in CI on every push)
+```
+
+---
+
+## Source files
+
+Each category lives in its own TOML file:
+
+| File | Category | Description |
+|---|---|---|
+| `data/budget.toml` | `budget` | CPU and memory budget overflows |
+| `data/storage.toml` | `storage` | Ledger storage and TTL errors |
+| `data/auth.toml` | `auth` | Authorization and signature failures |
+| `data/context.toml` | `context` | Host context and invocation errors |
+| `data/value.toml` | `value` | ScVal type and conversion errors |
+| `data/object.toml` | `object` | Host object lifecycle errors |
+| `data/crypto.toml` | `crypto` | Cryptographic operation errors |
+| `data/contract.toml` | `contract` | Errors from contract code itself |
+| `data/wasm.toml` | `wasm` | WASM parsing and execution errors |
+| `data/events.toml` | `events` | Diagnostic event errors |
+
+---
+
+## TOML schema
+
+Each file has one `[category]` block and one or more `[[errors]]` entries.
+
+### `[category]` block
+
+```toml
+[category]
+name = "Contract"
+description = "Errors raised by contract code itself (not the host)."
+source_module = "soroban-env-host/src/host.rs"
+```
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `name` | string | ✅ | Display name for the category |
+| `description` | string | ✅ | One-line description |
+| `source_module` | string | ✅ | Rust module path where these errors originate |
+
+### `[[errors]]` entry
+
+```toml
+[[errors]]
+id                   = "host.contract.error_general"
+category             = "contract"
+code                 = 0
+name                 = "ContractError"
+severity             = "Error"
+since_protocol       = 20
+deprecated_protocol  = 22          # optional
+summary              = "Short one-liner shown in CLI output."
+detailed_explanation = """
+Multi-line explanation. Supports \ line continuation.
+"""
+related_errors       = ["host.auth.not_authorized"]  # optional
+source_file          = "soroban-env-host/src/host.rs" # optional
+source_line          = 142                            # optional
+documentation_url    = "https://docs.stellar.org/..."  # optional
+```
+
+Required fields:
+
+| Field | Type | Constraint |
+|---|---|---|
+| `id` | string | Unique across all files. Convention: `host.<category>.<name_snake>` |
+| `category` | string | Must match one of the `ErrorCategory` variants (lowercase): `budget`, `storage`, `auth`, `context`, `value`, `object`, `crypto`, `contract`, `wasm`, `events` |
+| `code` | integer | Numeric Soroban host error code. Must be unique within its category |
+| `name` | string | PascalCase name, minimum 15 characters enforced at lint |
+| `severity` | string | One of `"Error"`, `"Warning"`, `"Info"` |
+| `summary` | string | Minimum 15 characters |
+| `detailed_explanation` | string | Minimum 15 characters |
+
+Optional arrays:
+
+```toml
+[[errors.common_causes]]
+description = "Business logic assertion failure."
+likelihood  = "high"   # "high" | "medium" | "low"
+
+[[errors.suggested_fixes]]
+description      = "Check the contract error enum."
+difficulty       = "easy"      # "easy" | "medium" | "hard"
+requires_upgrade = false
+example          = "optional code snippet"
+id               = "fix-id-optional"
+remedy_code      = "optional remedy snippet"
+```
+
+---
+
+## Validation performed by the linter
+
+`scripts/lint_taxonomy.sh` runs `cargo run --bin taxonomy_linter -- crates/core/src/taxonomy/data` and enforces:
+
+| Rule | Detail |
+|---|---|
+| **TOML parses cleanly** | `serde_deny_unknown_fields` rejects any unrecognised keys |
+| **Required fields present** | `id`, `category`, `code`, `name`, `severity`, `summary`, `detailed_explanation` must all exist |
+| **Minimum field length** | `name`, `summary`, `detailed_explanation` must each be ≥ 15 characters |
+| **No duplicate `id`** | Each `id` must be unique across all files in the directory |
+| **No duplicate `code` per category** | Same numeric code cannot appear twice in the same category |
+| **Valid `category` value** | Must be one of the ten known categories |
+| **Valid `likelihood`** | `common_causes[].likelihood` must be `high`, `medium`, or `low` |
+
+The linter exits 0 on success and 1 (with error messages) on any violation. CI fails the build when exit code is non-zero.
+
+---
+
+## Build output 1 — embedded Rust data
+
+`crates/core/src/taxonomy/loader.rs` embeds every data file at compile time:
+
+```rust
+let categories = [
+    ("budget",  include_str!("data/budget.toml")),
+    ("storage", include_str!("data/storage.toml")),
+    // … all ten files
+];
+```
+
+`TaxonomyDatabase::load_embedded()` parses each string at startup and indexes entries by `(ErrorCategory, code)`. This means no file I/O at runtime in production builds.
+
+`TaxonomyDatabase::load_latest()` checks for a downloaded override at the path returned by `updater::db_file_path()` before falling back to the embedded data. This lets the CLI update its taxonomy without a full binary rebuild.
+
+---
+
+## Build output 2 — web JSON
+
+`scripts/build-taxonomy.js` reads `crates/core/src/taxonomy/data/contract.toml` (the contract category, which the web app uses for client-side error display) and writes a flat JSON dictionary to `apps/web/src/lib/contract-taxonomy.json`:
+
+```bash
+node scripts/build-taxonomy.js
+# → Generated contract taxonomy JSON (N errors) at apps/web/src/lib/contract-taxonomy.json
+```
+
+The JSON structure is keyed by numeric error code:
+
+```json
+{
+  "0": {
+    "id": "host.contract.error_general",
+    "code": 0,
+    "name": "ContractError",
+    "severity": "Error",
+    "summary": "...",
+    ...
+  }
+}
+```
+
+This file is committed to the repository and checked for drift in CI (see below). The web build also runs the script automatically:
+
+```bash
+pnpm run build:web   # runs build:taxonomy then next build
+pnpm run build:taxonomy  # standalone: node scripts/build-taxonomy.js
+```
+
+---
+
+## Regeneration triggers
+
+| When to regenerate | Command |
+|---|---|
+| After editing any `data/*.toml` | `node scripts/build-taxonomy.js` |
+| To validate without rebuilding | `bash scripts/lint_taxonomy.sh` |
+| Full web build | `pnpm run build:web` |
+
+---
+
+## Drift check in CI
+
+The CI pipeline runs both the linter and the web build on every push to `main` or on any pull request. If `contract-taxonomy.json` is stale relative to the TOML source, the web build regenerates it and the diff will show up as an uncommitted change — causing the CI diff check to fail.
+
+**To fix a drift failure locally:**
+
+```bash
+node scripts/build-taxonomy.js
+git add apps/web/src/lib/contract-taxonomy.json
+git commit -m "chore(taxonomy): regenerate contract-taxonomy.json"
+```
+
+---
+
+## Checklist: adding a new error code
+
+Follow these steps to add an entry and have it appear in all three outputs.
+
+**1. Choose the right category file**
+
+Open the appropriate file in `crates/core/src/taxonomy/data/`. If the error is raised by the WASM engine, use `wasm.toml`; for authorization failures use `auth.toml`, and so on.
+
+**2. Pick a unique numeric code**
+
+Look at the existing `[[errors]]` entries in that file. The code must be unique within the category. Cross-reference the Soroban host source for the canonical numeric value.
+
+**3. Add the entry**
+
+```toml
+[[errors]]
+id                   = "host.<category>.<short_name>"
+category             = "<category>"
+code                 = <number>
+name                 = "<PascalCaseName>"
+severity             = "Error"
+since_protocol       = 20
+summary              = "One clear sentence describing what went wrong."
+detailed_explanation = """
+Two to five sentences explaining why this error occurs and what
+the host was attempting when it failed.
+"""
+
+[[errors.common_causes]]
+description = "Most frequent root cause."
+likelihood  = "high"
+
+[[errors.suggested_fixes]]
+description      = "What the developer should do to resolve this."
+difficulty       = "easy"
+requires_upgrade = false
+```
+
+**4. Lint locally**
+
+```bash
+bash scripts/lint_taxonomy.sh
+```
+
+Fix any errors reported before proceeding.
+
+**5. Regenerate the web JSON**
+
+```bash
+node scripts/build-taxonomy.js
+```
+
+**6. Verify the embedded Rust data compiles**
+
+```bash
+cargo build -p grat-core
+```
+
+**7. Commit all three changed files**
+
+```bash
+git add crates/core/src/taxonomy/data/<category>.toml \
+        apps/web/src/lib/contract-taxonomy.json
+git commit -m "feat(taxonomy): add <ErrorName> (code <N>) to <category>"
+```
+
+**8. Open a pull request**
+
+The CI pipeline will run the linter and build checks automatically. Both must pass before merge.
