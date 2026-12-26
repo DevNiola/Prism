@@ -8,8 +8,22 @@ import { cacheHitsTotal, cacheMissesTotal } from "../metrics";
 // Key schema: grat:cache:{type}:{promptVersion}:{fingerprint}
 // ---------------------------------------------------------------------------
 
-function cacheKey(type: CacheEntryType, fingerprint: string): string {
-  return `grat:cache:${type}:${PROMPT_VERSION_HASH}:${fingerprint}`;
+export type CacheTtlTier = "hot" | "standard" | "immutable";
+
+export interface CacheSetOptions {
+  tags?: string[];
+  ttlTier?: CacheTtlTier;
+}
+
+function cacheKey(
+  type: CacheEntryType,
+  fingerprint: string,
+  tags: string[] = [],
+): string {
+  const base = `grat:cache:${type}:${PROMPT_VERSION_HASH}:${fingerprint}`;
+  if (tags.length === 0) return base;
+  const normalized = [...new Set(tags.map((tag) => tag.trim()).filter(Boolean))].sort();
+  return `${base}:tags:${normalized.map(encodeURIComponent).join(",")}`;
 }
 
 /**
@@ -23,7 +37,12 @@ function allVersionsPattern(type: CacheEntryType, fingerprint: string): string {
 // ---------------------------------------------------------------------------
 // TTL resolution
 // ---------------------------------------------------------------------------
-function ttlFor(type: CacheEntryType): number {
+function ttlFor(
+  type: CacheEntryType,
+  ttlTier: CacheTtlTier = "standard",
+): number | undefined {
+  if (ttlTier === "immutable") return undefined;
+  if (ttlTier === "hot") return config.cache.hotTtl;
   switch (type) {
     case "decode":
     case "explain":
@@ -93,9 +112,15 @@ export async function setCache(
   type: CacheEntryType,
   fingerprint: string,
   value: string,
+  options: CacheSetOptions = {},
 ): Promise<void> {
-  const key = cacheKey(type, fingerprint);
-  await cacheSet(key, value, ttlFor(type));
+  const key = cacheKey(type, fingerprint, options.tags);
+  const ttl = ttlFor(type, options.ttlTier);
+  if (ttl === undefined) {
+    await cacheSet(key, value);
+  } else {
+    await cacheSet(key, value, ttl);
+  }
   stats.sets++;
 }
 
@@ -107,7 +132,13 @@ export async function getCache(
   fingerprint: string,
 ): Promise<string | null> {
   const key = cacheKey(type, fingerprint);
-  const result = await cacheGet(key);
+  let result = await cacheGet(key);
+  if (result === null) {
+    const keys = await scanKeys(
+      `grat:cache:${type}:${PROMPT_VERSION_HASH}:${fingerprint}:tags:*`,
+    );
+    if (keys.length > 0) result = await cacheGet(keys[0]);
+  }
   if (result !== null) {
     stats.hits++;
     cacheHitsTotal.inc();
@@ -117,6 +148,20 @@ export async function getCache(
   }
   logCacheRatio();
   return result;
+}
+
+export async function invalidateByTag(tag: string): Promise<number> {
+  const wanted = encodeURIComponent(tag.trim());
+  if (!wanted) return 0;
+  const keys = await scanKeys("grat:cache:*:*:*:tags:*");
+  const tagged = keys.filter((key) => {
+    const suffix = key.slice(key.lastIndexOf(":tags:") + ":tags:".length);
+    return suffix.split(",").includes(wanted);
+  });
+  if (tagged.length === 0) return 0;
+  const count = await cacheDel(...tagged);
+  stats.invalidations += count;
+  return count;
 }
 
 /**
