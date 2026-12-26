@@ -9,11 +9,13 @@ on:
   release:
     types: [published]
 
-# id-token: write is requested for future OIDC-linked crates.io publishing
-# once crates.io supports it. For now CARGO_REGISTRY_TOKEN is still required.
+# id-token: write is required for SLSA provenance attestations via
+# actions/attest-build-provenance. contents: write lets us attach the
+# digest file and release notes update to the GitHub release.
 permissions:
-  contents: write   # write access lets us attach the digest file to the release
+  contents: write
   id-token: write
+  attestations: write
 
 jobs:
   dry-run:
@@ -22,7 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@v4
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
@@ -36,13 +38,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@v4
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
 
       - name: Install jq (for verify script)
-        run: sudo apt-get install -y jq
+        run: sudo apt-get update && sudo apt-get install -y jq
+
+      # ── grat-core ───────────────────────────────────────────────────────────
 
       - name: Publish grat-core
         run: cargo publish -p grat-core
@@ -59,6 +63,13 @@ jobs:
           sha256sum "$PKG" | tee /tmp/grat-core.sha256
           echo "::notice title=grat-core SHA256::$(cat /tmp/grat-core.sha256)"
 
+      - name: Attest grat-core build provenance
+        uses: actions/attest-build-provenance@v1
+        with:
+          subject-path: target/package/grat-core-*.crate
+
+      # ── grat-cli ────────────────────────────────────────────────────────────
+
       - name: Publish grat-cli
         run: cargo publish -p grat-cli
         env:
@@ -74,6 +85,13 @@ jobs:
           sha256sum "$PKG" | tee /tmp/grat-cli.sha256
           echo "::notice title=grat-cli SHA256::$(cat /tmp/grat-cli.sha256)"
 
+      - name: Attest grat-cli build provenance
+        uses: actions/attest-build-provenance@v1
+        with:
+          subject-path: target/package/grat-cli-*.crate
+
+      # ── grat-wasm ───────────────────────────────────────────────────────────
+
       - name: Publish grat-wasm
         run: cargo publish -p grat-wasm
         env:
@@ -88,6 +106,41 @@ jobs:
           PKG=$(find target/package -name 'grat-wasm-*.crate' | head -1)
           sha256sum "$PKG" | tee /tmp/grat-wasm.sha256
           echo "::notice title=grat-wasm SHA256::$(cat /tmp/grat-wasm.sha256)"
+
+      - name: Attest grat-wasm build provenance
+        uses: actions/attest-build-provenance@v1
+        with:
+          subject-path: target/package/grat-wasm-*.crate
+
+      # ── Release notes & digest attachment ───────────────────────────────────
+
+      - name: Build release notes crate versions section
+        run: |
+          CORE_VER=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="grat-core") | .version')
+          CLI_VER=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="grat-cli") | .version')
+          WASM_VER=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="grat-wasm") | .version')
+          cat > /tmp/crate-versions.md <<EOF
+
+          ## Published crate versions
+
+          | Crate | Version | crates.io |
+          |-------|---------|-----------|
+          | grat-core | ${CORE_VER} | [grat-core@${CORE_VER}](https://crates.io/crates/grat-core/${CORE_VER}) |
+          | grat-cli  | ${CLI_VER}  | [grat-cli@${CLI_VER}](https://crates.io/crates/grat-cli/${CLI_VER}) |
+          | grat-wasm | ${WASM_VER} | [grat-wasm@${WASM_VER}](https://crates.io/crates/grat-wasm/${WASM_VER}) |
+          EOF
+          cat /tmp/crate-versions.md
+
+      - name: Append crate versions to GitHub release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Fetch existing release body
+          existing=$(gh release view "${{ github.ref_name }}" --json body -q .body)
+          updated="${existing}$(cat /tmp/crate-versions.md)"
+          gh release edit "${{ github.ref_name }}" \
+            --notes "$updated" \
+            --repo "${{ github.repository }}"
 
       - name: Attach SHA256 digests to GitHub release
         env:
