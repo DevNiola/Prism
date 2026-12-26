@@ -1,0 +1,46 @@
+---
+title: "Package Verification"
+description: "How to verify the integrity and provenance of Prism npm and VS Code packages."
+icon: "shield-check"
+---
+
+## npm Package Provenance
+
+All Prism npm packages (including the WASM bridge) are published with provenance statements enabled. Each published version includes an OIDC-linked attestation that ties the package to the exact GitHub Actions workflow run that produced it.
+
+### Verify a package
+
+```bash
+# Verify provenance for the WASM bridge package
+npm audit signatures prism-wasm
+
+# Or for the server package
+npm audit signatures grat-server
+```
+
+This command checks the registry for the SLSA provenance attestation and confirms the package was built from the expected repository and workflow.
+
+## VS Code Extension Verification
+
+The `.vsix` package is verified before publishing to the VS Code Marketplace. The CI workflow checks:
+
+- Required files are present (`extension/package.json`, `extension/README.md`)
+- Required manifest fields are set (`name`, `version`, `publisher`, `engines`, `main`)
+
+### Manually inspect a .vsix
+
+A `.vsix` file is a zip archive. You can inspect its contents without installing it:
+
+```bash
+unzip -l your-extension.vsix
+```
+
+## Tarball Allowlist Checks
+
+Before publishing the WASM npm package, the CI workflow runs `npm pack --dry-run` and verifies:
+
+- `package.json` and `README.md` are included
+- A `.wasm` binary is present
+- No unexpected file types are bundled
+
+If any check fails, the publish step is blocked and the workflow exits with a non-zero status.
