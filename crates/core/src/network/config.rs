@@ -64,6 +64,13 @@ const TESTNET_RPC_URL: &str = "https://soroban-testnet.stellar.org";
 const FUTURENET_RPC_URL: &str = "https://rpc-futurenet.stellar.org";
 const LOCAL_RPC_URL: &str = "http://127.0.0.1:8000/rpc";
 
+/// Protocol version shipped on mainnet as of the Prism build.
+const MAINNET_PROTOCOL_HINT: u32 = crate::SOROBAN_PROTOCOL_VERSION;
+/// Testnet typically tracks the same protocol as mainnet.
+const TESTNET_PROTOCOL_HINT: u32 = crate::SOROBAN_PROTOCOL_VERSION;
+/// Futurenet is a preview network; it usually runs the *next* protocol version.
+const FUTURENET_PROTOCOL_HINT: u32 = crate::SOROBAN_PROTOCOL_VERSION + 1;
+
 const MAINNET_PASSPHRASE: &str = "Public Global Stellar Network ; September 2015";
 const TESTNET_PASSPHRASE: &str = "Test SDF Network ; September 2015";
 const FUTURENET_PASSPHRASE: &str = "Test SDF Future Network ; October 2022";
@@ -198,6 +205,59 @@ pub struct NetworkConfig {
     /// Network-specific fee parameters used for fee reconciliation.
     #[serde(default = "NetworkFeeParams::testnet")]
     pub fee_params: NetworkFeeParams,
+
+    /// Expected Soroban protocol version for this network.
+    ///
+    /// For built-in presets this is derived from the compiled `SOROBAN_PROTOCOL_VERSION`
+    /// constant (mainnet/testnet) or `SOROBAN_PROTOCOL_VERSION + 1` (futurenet).
+    /// Custom networks default to `None`, meaning no version check is performed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol_version_hint: Option<u32>,
+}
+
+// ── Preset sanity-check types ─────────────────────────────────────────────────
+
+/// Outcome of comparing a preset's `protocol_version_hint` against the live
+/// `protocolVersion` returned by the RPC node's `getLatestLedger` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SanityCheckOutcome {
+    /// The node is unreachable or the check was skipped (no hint configured).
+    Skipped {
+        reason: String,
+    },
+    /// The live protocol version matches the preset hint.
+    Ok {
+        protocol_version: u32,
+    },
+    /// The live protocol version differs from the preset hint.
+    Mismatch {
+        expected: u32,
+        actual: u32,
+    },
+}
+
+impl SanityCheckOutcome {
+    /// Returns `true` if the check passed or was skipped (non-fatal).
+    pub fn is_ok_or_skipped(&self) -> bool {
+        matches!(self, Self::Ok { .. } | Self::Skipped { .. })
+    }
+
+    /// A one-line human-readable description of the outcome.
+    pub fn describe(&self, network_key: &str) -> String {
+        match self {
+            Self::Skipped { reason } => {
+                format!("Preset check for '{network_key}' skipped: {reason}")
+            }
+            Self::Ok { protocol_version } => format!(
+                "Preset check for '{network_key}' passed: RPC reports protocol v{protocol_version}"
+            ),
+            Self::Mismatch { expected, actual } => format!(
+                "Preset mismatch for '{network_key}': expected protocol v{expected}, \
+                 RPC reports v{actual}. The preset may be outdated or you may be \
+                 pointing at the wrong network."
+            ),
+        }
+    }
 }
 
 impl NetworkConfig {
@@ -214,6 +274,7 @@ impl NetworkConfig {
             request_timeout_secs: 30,
             no_cache: false,
             fee_params: NetworkFeeParams::testnet(),
+            protocol_version_hint: Some(TESTNET_PROTOCOL_HINT),
         }
     }
 
@@ -230,6 +291,7 @@ impl NetworkConfig {
             request_timeout_secs: 30,
             no_cache: false,
             fee_params: NetworkFeeParams::mainnet(),
+            protocol_version_hint: Some(MAINNET_PROTOCOL_HINT),
         }
     }
 
@@ -246,6 +308,7 @@ impl NetworkConfig {
             request_timeout_secs: 30,
             no_cache: false,
             fee_params: NetworkFeeParams::futurenet(),
+            protocol_version_hint: Some(FUTURENET_PROTOCOL_HINT),
         }
     }
 
@@ -259,6 +322,7 @@ impl NetworkConfig {
             request_timeout_secs: 30,
             no_cache: false,
             fee_params: NetworkFeeParams::local(),
+            protocol_version_hint: None,
         }
     }
 
@@ -276,6 +340,7 @@ impl NetworkConfig {
             request_timeout_secs: 30,
             no_cache: false,
             fee_params: NetworkFeeParams::local(),
+            protocol_version_hint: None,
         }
     }
 
@@ -323,6 +388,121 @@ pub async fn validate_network(config: &NetworkConfig) -> bool {
     let transport = JsonRpcTransport::new(&config.rpc_url, 0);
     let req = JsonRpcRequest::new(1, "getHealth", GetHealthParams {});
     transport.call::<_, serde_json::Value>(&req).await.is_ok()
+}
+
+/// Probe the network's RPC endpoint and compare the reported protocol version
+/// against `config.protocol_version_hint`.
+///
+/// - If the config has no `protocol_version_hint`, the check is skipped.
+/// - If the RPC endpoint is unreachable the check is skipped (non-fatal), so
+///   that an offline or slow node does not block startup.
+/// - If the reported version does not match the hint a [`SanityCheckOutcome::Mismatch`]
+///   is returned; the caller decides how to surface this.
+///
+/// The probe uses `getLatestLedger` because that endpoint returns a
+/// `protocolVersion` field on every Soroban RPC node.
+pub async fn run_sanity_check(config: &NetworkConfig) -> SanityCheckOutcome {
+    let Some(expected) = config.protocol_version_hint else {
+        return SanityCheckOutcome::Skipped {
+            reason: "no protocol version hint configured".to_string(),
+        };
+    };
+
+    // Use a short timeout so a dead node does not stall startup.
+    let client = match reqwest::ClientBuilder::new()
+        .timeout(std::time::Duration::from_secs(5))
+        .user_agent(concat!("grat-preset-check/", env!("CARGO_PKG_VERSION")))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return SanityCheckOutcome::Skipped {
+                reason: format!("failed to build HTTP client: {e}"),
+            };
+        }
+    };
+
+    let body = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "getLatestLedger",
+        "params": {}
+    });
+
+    let response = match client.post(&config.rpc_url).json(&body).send().await {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::debug!(
+                network = config.network.as_key(),
+                rpc_url = %config.rpc_url,
+                error = %e,
+                "Preset sanity check: RPC unreachable, skipping"
+            );
+            return SanityCheckOutcome::Skipped {
+                reason: format!("RPC unreachable: {e}"),
+            };
+        }
+    };
+
+    if !response.status().is_success() {
+        let status = response.status();
+        tracing::debug!(
+            network = config.network.as_key(),
+            %status,
+            "Preset sanity check: unexpected HTTP status, skipping"
+        );
+        return SanityCheckOutcome::Skipped {
+            reason: format!("unexpected HTTP {status}"),
+        };
+    }
+
+    let text = match response.text().await {
+        Ok(t) => t,
+        Err(e) => {
+            return SanityCheckOutcome::Skipped {
+                reason: format!("failed to read response body: {e}"),
+            };
+        }
+    };
+
+    // `getLatestLedger` returns `{ "result": { "protocolVersion": "21", ... } }`
+    let parsed: serde_json::Value = match serde_json::from_str(&text) {
+        Ok(v) => v,
+        Err(e) => {
+            return SanityCheckOutcome::Skipped {
+                reason: format!("failed to parse JSON: {e}"),
+            };
+        }
+    };
+
+    // protocolVersion is a string in the Soroban RPC spec.
+    let version_str = parsed
+        .pointer("/result/protocolVersion")
+        .and_then(serde_json::Value::as_str);
+
+    let actual = match version_str.and_then(|s| s.parse::<u32>().ok()) {
+        Some(v) => v,
+        None => {
+            return SanityCheckOutcome::Skipped {
+                reason: "protocolVersion missing or non-numeric in getLatestLedger response"
+                    .to_string(),
+            };
+        }
+    };
+
+    if actual == expected {
+        SanityCheckOutcome::Ok {
+            protocol_version: actual,
+        }
+    } else {
+        tracing::warn!(
+            network = config.network.as_key(),
+            expected,
+            actual,
+            "Preset protocol version mismatch"
+        );
+        SanityCheckOutcome::Mismatch { expected, actual }
+    }
 }
 
 #[cfg(test)]
@@ -386,5 +566,122 @@ mod tests {
 
         let parsed: Network = serde_json::from_str("\"testnet\"").expect("network should parse");
         assert_eq!(parsed, Network::Testnet);
+    }
+
+    // ── Preset protocol version hints ─────────────────────────────────────────
+
+    #[test]
+    fn preset_constructors_populate_protocol_hints() {
+        assert!(
+            NetworkConfig::mainnet().protocol_version_hint.is_some(),
+            "mainnet preset must carry a protocol version hint"
+        );
+        assert!(
+            NetworkConfig::testnet().protocol_version_hint.is_some(),
+            "testnet preset must carry a protocol version hint"
+        );
+        assert!(
+            NetworkConfig::futurenet().protocol_version_hint.is_some(),
+            "futurenet preset must carry a protocol version hint"
+        );
+    }
+
+    #[test]
+    fn local_and_custom_presets_have_no_protocol_hint() {
+        assert!(
+            NetworkConfig::local().protocol_version_hint.is_none(),
+            "local preset should not assert a specific protocol version"
+        );
+        let custom = NetworkConfig::custom("devnet", "http://localhost:9000/rpc", "dev passphrase");
+        assert!(
+            custom.protocol_version_hint.is_none(),
+            "custom network should not assert a specific protocol version"
+        );
+    }
+
+    #[test]
+    fn futurenet_hint_is_one_ahead_of_mainnet() {
+        let mainnet_hint = NetworkConfig::mainnet().protocol_version_hint.unwrap();
+        let futurenet_hint = NetworkConfig::futurenet().protocol_version_hint.unwrap();
+        assert_eq!(
+            futurenet_hint,
+            mainnet_hint + 1,
+            "futurenet hint must be exactly one protocol version ahead of mainnet"
+        );
+    }
+
+    #[test]
+    fn protocol_version_hint_survives_serde_roundtrip() {
+        let config = NetworkConfig::futurenet();
+        let json = serde_json::to_string(&config).expect("futurenet config should serialize");
+        let roundtripped: NetworkConfig =
+            serde_json::from_str(&json).expect("futurenet config should deserialize");
+        assert_eq!(
+            roundtripped.protocol_version_hint,
+            config.protocol_version_hint
+        );
+    }
+
+    #[test]
+    fn protocol_version_hint_absent_field_deserializes_as_none() {
+        // Configs written before the hint field was added must still load without error.
+        let json = r#"{
+            "network": "testnet",
+            "rpc_url": "https://soroban-testnet.stellar.org",
+            "network_passphrase": "Test SDF Network ; September 2015",
+            "archive_urls": [],
+            "api_key": null,
+            "request_timeout_secs": 30
+        }"#;
+        let config: NetworkConfig = serde_json::from_str(json)
+            .expect("config without protocol_version_hint should still deserialize");
+        assert!(
+            config.protocol_version_hint.is_none(),
+            "missing field must deserialize as None"
+        );
+    }
+
+    // ── SanityCheckOutcome helper methods ─────────────────────────────────────
+
+    #[test]
+    fn sanity_check_outcome_ok_is_ok_or_skipped() {
+        assert!(SanityCheckOutcome::Ok { protocol_version: 21 }.is_ok_or_skipped());
+    }
+
+    #[test]
+    fn sanity_check_outcome_skipped_is_ok_or_skipped() {
+        assert!(SanityCheckOutcome::Skipped {
+            reason: "no hint".to_string()
+        }
+        .is_ok_or_skipped());
+    }
+
+    #[test]
+    fn sanity_check_outcome_mismatch_is_not_ok_or_skipped() {
+        assert!(!SanityCheckOutcome::Mismatch {
+            expected: 21,
+            actual: 22
+        }
+        .is_ok_or_skipped());
+    }
+
+    #[test]
+    fn sanity_check_outcome_describe_includes_network_key() {
+        let outcome = SanityCheckOutcome::Mismatch {
+            expected: 21,
+            actual: 22,
+        };
+        let desc = outcome.describe("futurenet");
+        assert!(desc.contains("futurenet"), "description must name the network");
+        assert!(desc.contains("21"), "description must name expected version");
+        assert!(desc.contains("22"), "description must name actual version");
+    }
+
+    #[test]
+    fn sanity_check_outcome_ok_describe_includes_version() {
+        let outcome = SanityCheckOutcome::Ok { protocol_version: 21 };
+        let desc = outcome.describe("mainnet");
+        assert!(desc.contains("mainnet"));
+        assert!(desc.contains("21"));
     }
 }

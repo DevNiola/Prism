@@ -120,8 +120,20 @@ async fn main() -> anyhow::Result<()> {
     let matches = Cli::command().version(version).get_matches();
     let cli = Cli::from_arg_matches(&matches)?;
 
-    let _taxonomy_update_handle =
-        tokio::spawn(grat_core::taxonomy::updater::check_and_update(cli.offline));
+    // Resolve the network early so the taxonomy updater can target the correct
+    // protocol version.  For futurenet this is SOROBAN_PROTOCOL_VERSION + 1;
+    // for mainnet/testnet it matches the compiled version; for custom networks
+    // it is None, which makes the updater fall back to CURRENT_PROTOCOL.
+    let network_for_taxonomy = grat_core::network::config::resolve_network(&cli.network);
+    let taxonomy_protocol_hint = network_for_taxonomy.protocol_version_hint;
+    let taxonomy_offline = cli.offline;
+    let _taxonomy_update_handle = tokio::spawn(async move {
+        let _ = grat_core::taxonomy::updater::check_and_update_for_network(
+            taxonomy_offline,
+            taxonomy_protocol_hint,
+        )
+        .await;
+    });
     config::ConfigManager::new(cli.config_path.clone())?.load()?;
 
     tracing_subscriber::fmt()
@@ -148,6 +160,30 @@ async fn main() -> anyhow::Result<()> {
         network.rpc_url = rpc_url.clone();
     }
     network.no_cache = cli.no_cache;
+
+    // Run a non-blocking preset sanity check for built-in networks.  The check
+    // probes the RPC endpoint and compares the live protocol version against the
+    // preset's hint.  Mismatches are printed to stderr so the user sees them
+    // regardless of --output format.  The check is skipped for custom networks
+    // (no hint) and when the node is unreachable (non-fatal).
+    if !cli.offline {
+        let check_network = network.clone();
+        tokio::spawn(async move {
+            let outcome = grat_core::network::config::run_sanity_check(&check_network).await;
+            let key = check_network.network.as_key();
+            match &outcome {
+                grat_core::network::SanityCheckOutcome::Mismatch { .. } => {
+                    eprintln!("Warning: {}", outcome.describe(key));
+                }
+                grat_core::network::SanityCheckOutcome::Ok { .. } => {
+                    tracing::debug!("{}", outcome.describe(key));
+                }
+                grat_core::network::SanityCheckOutcome::Skipped { .. } => {
+                    tracing::debug!("{}", outcome.describe(key));
+                }
+            }
+        });
+    }
 
     tracing::debug!(
         resolved_network = ?network.network,
