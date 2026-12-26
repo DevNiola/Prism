@@ -1,0 +1,174 @@
+---
+title: "Documentation Standards"
+sidebarTitle: "Documentation Standards"
+description: "Structure, naming, MDX conventions, and PR checklist for Prism documentation contributions."
+icon: "book"
+---
+
+This page defines the standards every documentation contribution must follow.
+Consistent structure and conventions make it easier for contributors to find the
+right place to add content, and for readers to navigate between pages.
+
+---
+
+## Page structure
+
+Every documentation page should contain these sections in order:
+
+1. **Frontmatter** — required fields described below.
+2. **Introduction paragraph** — one or two sentences explaining what this page
+   covers and who it is for. No heading for this paragraph.
+3. **Prerequisites** *(optional)* — a short list of what the reader must have
+   installed or understood before proceeding. Use only when the prerequisites
+   are non-obvious.
+4. **Main content** — structured with `##` section headings. Use `###` for
+   sub-sections. Do not use `####` or deeper — restructure the content instead.
+5. **Next steps** *(optional)* — links to pages the reader should visit after
+   this one, inside a `<CardGroup>` with two or three `<Card>` items.
+
+---
+
+## Frontmatter
+
+Every `.mdx` and navigable `.md` page must start with this block:
+
+```mdx
+---
+title: "Human-Readable Title"
+sidebarTitle: "Short Nav Label"
+description: "One sentence describing the page, shown in search results."
+icon: "icon-name"
+---
+```
+
+| Field | Required | Notes |
+|---|---|---|
+| `title` | Yes | Full page title shown in the browser tab and as the `<h1>`. |
+| `sidebarTitle` | Yes | Abbreviated label for the sidebar nav. Keep it under 25 characters. |
+| `description` | Yes | One sentence, used in search previews and social cards. |
+| `icon` | No | A [Font Awesome](https://fontawesome.com/icons) icon name. Omit if unsure. |
+
+Do not add a Markdown `# heading` to the page body — the `title` frontmatter
+field renders as the page `<h1>` automatically.
+
+---
+
+## File naming and format
+
+| Rule | Example |
+|---|---|
+| Use kebab-case for all filenames. | `replay-internals.mdx` |
+| Use `.mdx` for public, navigable pages. | `guides/debugging-transactions.mdx` |
+| Use `.md` for internal reference files that are **not** in the docs nav. | `docs/INTEGRATION-GUIDE.md` |
+| Place guide pages under `docs/guides/`. | `docs/guides/resource-optimization.mdx` |
+| Place architecture pages under `docs/architecture/`. | `docs/architecture/replay-engine.mdx` |
+| Place CLI reference pages under `docs/cli/`. | `docs/cli/decode.mdx` |
+
+Do not use underscores, uppercase letters, or spaces in filenames.
+
+---
+
+## MDX component usage
+
+Prism docs use [Mintlify's built-in components](https://mintlify.com/docs/components/overview).
+Use them consistently:
+
+### `<Card>` and `<CardGroup>`
+
+Use for navigation to related pages or for a summary of parallel concepts.
+Always group two or more `<Card>` items inside a `<CardGroup>`.
+
+```mdx
+<CardGroup cols={2}>
+  <Card title="Decode" icon="magnifying-glass" href="/concepts/error-decoding">
+    Classify errors and resolve contract-specific codes.
+  </Card>
+  <Card title="Replay" icon="bolt" href="/concepts/execution-replay">
+    Reconstruct ledger state and re-execute transactions.
+  </Card>
+</CardGroup>
+```
+
+Do not use a single standalone `<Card>` without a `<CardGroup>`.
+
+### `<Note>`, `<Warning>`, `<Tip>`
+
+Use for callouts that break the reading flow only when necessary:
+
+| Component | When to use |
+|---|---|
+| `<Note>` | Background information the reader should know but that doesn't block them. |
+| `<Warning>` | Potential data loss, irreversible actions, or known unsupported behaviour. |
+| `<Tip>` | An optional shortcut or improvement. |
+
+### Code blocks
+
+Always specify the language identifier:
+
+````mdx
+```sh
+cargo test --workspace
+```
+
+```rust
+let result = decoder.decode(&error)?;
+```
+````
+
+Use `sh` (not `bash` or `shell`) for command-line examples. Use `rust`, `ts`,
+`json`, `toml` for source files.
+
+---
+
+## Heading levels
+
+| Level | Markdown | Usage |
+|---|---|---|
+| H1 | `#` | Never in page body — set by `title` frontmatter. |
+| H2 | `##` | Top-level sections within a page. |
+| H3 | `###` | Sub-sections within an H2. |
+| H4+ | `####` | Do not use — restructure the content instead. |
+
+Each `##` heading must be followed by at least one paragraph before any `###`
+sub-section.
+
+---
+
+## Navigation registration
+
+After creating a new page, register it in **both** nav files:
+
+### `docs/docs.json`
+
+Add the kebab-case filename (without extension) to the correct `"pages"` array
+inside the matching group:
+
+```json
+{
+  "group": "Guides",
+  "pages": [
+    "guides/debugging-transactions",
+    "guides/your-new-page"
+  ]
+}
+```
+
+### `docs/mint.json`
+
+Repeat the same change in `mint.json` so the legacy Mintlify config stays in
+sync.
+
+---
+
+## PR checklist
+
+Before opening a documentation pull request, confirm:
+
+- [ ] Frontmatter includes `title`, `sidebarTitle`, and `description`.
+- [ ] Filename is kebab-case; extension is `.mdx` for navigable pages.
+- [ ] File is registered in both `docs/docs.json` and `docs/mint.json`.
+- [ ] Headings use only `##` and `###` (no `#` in body, no `####`).
+- [ ] Code blocks have a language identifier.
+- [ ] `<Card>` elements are wrapped in `<CardGroup>`.
+- [ ] Commands listed in the page have been verified as runnable.
+- [ ] Any new guide is linked from a related page or from the introduction.

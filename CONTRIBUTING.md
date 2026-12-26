@@ -142,6 +142,21 @@ The hooks automatically verify:
 - **`eslint`**: Runs ESLint across all workspace packages (`pnpm -r lint`).
 - **Hygiene**: Trailing whitespace, end-of-file fixer, TOML and YAML syntax.
 
+## Documentation PR checklist
+
+When opening a pull request that adds or edits documentation pages, run through
+the checklist defined in the [Documentation Standards](./docs/documentation-standards.mdx)
+page before requesting review:
+
+- [ ] Frontmatter includes `title`, `sidebarTitle`, and `description`.
+- [ ] Filename is kebab-case; extension is `.mdx` for navigable pages.
+- [ ] File is registered in both `docs/docs.json` and `docs/mint.json`.
+- [ ] Headings use only `##` and `###` (no `#` in body, no `####`).
+- [ ] Code blocks have a language identifier.
+- [ ] `<Card>` elements are wrapped in `<CardGroup>`.
+- [ ] Commands listed in the page have been verified as runnable.
+- [ ] Any new guide is linked from a related page or from the introduction.
+
 ## License
 
 Contributions are licensed under the project's MIT License.
