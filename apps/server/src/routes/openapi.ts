@@ -361,6 +361,164 @@ const openapiDocument = {
         },
       },
     },
+    "/api/reports/render": {
+      post: {
+        operationId: "renderReportMarkdown",
+        summary: "Render a stored diagnostic report as deterministic Markdown",
+        tags: ["Reports"],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                oneOf: [
+                  { required: ["report"], not: { required: ["job_id"] } },
+                  { required: ["job_id"], not: { required: ["report"] } },
+                ],
+                properties: {
+                  report: { type: "object" },
+                  job_id: { type: "string" },
+                  tx_hash: { type: "string" },
+                  network: { type: "string" },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          "200": {
+            description: "Markdown document returned as an attachment",
+            content: {
+              "text/markdown": { schema: { type: "string" } },
+            },
+            headers: {
+              "Content-Disposition": { schema: { type: "string" } },
+              "X-Report-Template-Version": { schema: { type: "string" } },
+              "X-Report-Checksum": { schema: { type: "string" } },
+              "X-Report-SHA256": { schema: { type: "string" } },
+            },
+          },
+          "400": { description: "Invalid report source" },
+          "404": { description: "Replay job not found" },
+          "409": { description: "Replay job is not complete or has no report" },
+          "413": { description: "Report payload too large" },
+        },
+      },
+    },
+    "/api/reports/pdf": {
+      post: {
+        operationId: "queueReportPdf",
+        summary: "Queue asynchronous headless PDF rendering for a report",
+        tags: ["Reports"],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                oneOf: [
+                  { required: ["report"], not: { required: ["job_id"] } },
+                  { required: ["job_id"], not: { required: ["report"] } },
+                ],
+                properties: {
+                  report: { type: "object" },
+                  job_id: { type: "string" },
+                  tx_hash: { type: "string" },
+                  network: { type: "string" },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          "202": {
+            description: "Rendering job accepted",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    jobId: { type: "string" },
+                    status: { type: "string", example: "queued" },
+                    poll: { type: "string" },
+                    download: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+          "400": { description: "Invalid report source" },
+          "404": { description: "Replay job not found" },
+          "409": { description: "Replay job is not complete or has no report" },
+          "413": { description: "Report payload too large" },
+        },
+      },
+    },
+    "/api/reports/jobs/{jobId}": {
+      get: {
+        operationId: "getReportJob",
+        summary: "Poll report rendering job lifecycle",
+        tags: ["Reports"],
+        parameters: [
+          {
+            name: "jobId",
+            in: "path",
+            required: true,
+            schema: { type: "string" },
+          },
+        ],
+        responses: {
+          "200": {
+            description:
+              "Job status (queued | running | done | failed) with optional result",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    jobId: { type: "string" },
+                    status: { type: "string", example: "done" },
+                    progress: { type: "number" },
+                    result: { type: "object" },
+                    failed_reason: { type: "string", nullable: true },
+                  },
+                },
+              },
+            },
+          },
+          "404": { description: "Report job not found" },
+        },
+      },
+    },
+    "/api/reports/jobs/{jobId}/pdf": {
+      get: {
+        operationId: "downloadReportPdf",
+        summary: "Download the completed report PDF",
+        tags: ["Reports"],
+        parameters: [
+          {
+            name: "jobId",
+            in: "path",
+            required: true,
+            schema: { type: "string" },
+          },
+        ],
+        responses: {
+          "200": {
+            description: "PDF attachment",
+            content: {
+              "application/pdf": {
+                schema: { type: "string", format: "binary" },
+              },
+            },
+          },
+          "404": { description: "Report job not found" },
+          "409": { description: "Report job is not complete or failed" },
+          "503": { description: "PDF renderer is not configured" },
+        },
+      },
+    },
   },
   components: {
     securitySchemes: {

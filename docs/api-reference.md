@@ -513,6 +513,99 @@ curl -X DELETE http://localhost:3001/api/ai/cache
 
 ---
 
+## Reports
+
+Server-side report rendering produces complete, attachment-friendly exports from the stored `DiagnosticReport`. Rendering is deterministic: the same report always renders to byte-identical Markdown, including authorization entries and resource profiles, with every contract-controlled value sanitized and escaped.
+
+### `POST /api/reports/render`
+
+Renders a stored diagnostic report to a downloadable Markdown attachment.
+Pass exactly one of `report` or `job_id`; `job_id` must identify a completed
+replay job containing a stored `DiagnosticReport`.
+
+**Request Body:**
+
+```json
+{
+  "job_id": "replay-job-42",
+  "tx_hash": "d5c3b2a1...a6f5e4d3c2",
+  "network": "testnet"
+}
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `report` | object | One of `report` or `job_id` | A `DiagnosticReport` (see `crates/core/src/types/report.rs`) |
+| `job_id` | string | One of `report` or `job_id` | Completed replay job whose stored result contains the report |
+| `tx_hash` | string | No | Echoed into the rendered metadata table |
+| `network` | string | No | Echoed into the rendered metadata table |
+
+**Response `200 OK`:** `Content-Type: text/markdown; charset=utf-8` and
+`Content-Disposition: attachment; filename="prism-diagnostic-report.md"`.
+The body is the Markdown document. Response headers include:
+
+- `X-Report-Template-Version`: renderer template version
+- `X-Report-Checksum`: stable checksum of the rendered Markdown
+- `X-Report-SHA256`: checksum of the input report
+
+Clients can compare `X-Report-Checksum` across runs to detect rendering
+regressions; a fixture snapshot in the server suite guards output stability.
+
+### `POST /api/reports/pdf`
+
+Queues the asynchronous PDF stage (headless renderer) and returns a job id.
+The request accepts the same `report` or `job_id` source as the Markdown route.
+
+**Response `202 Accepted`:**
+
+```json
+{
+  "jobId": "42",
+  "status": "queued",
+  "poll": "/api/reports/jobs/42",
+  "download": "/api/reports/jobs/42/pdf"
+}
+```
+
+### `GET /api/reports/jobs/:jobId`
+
+Polls the PDF job lifecycle. `status` is one of `queued`, `running`, `done`, `failed`.
+
+**Response `200 OK`:**
+
+```json
+{
+  "jobId": "42",
+  "status": "done",
+  "progress": 90,
+  "result": {
+    "markdown": "# Prism diagnostic report\n…",
+    "markdown_checksum": "9f2c1ab34de56f70",
+    "pdf_status": "rendered",
+    "pdf_url": "/api/reports/jobs/42/pdf"
+  },
+  "failed_reason": null
+}
+```
+
+`pdf_status` is `rendered` when PDF bytes are available,
+`renderer_unavailable` when no headless renderer is configured, and the job
+moves to `failed` when a configured renderer errors.
+
+### `GET /api/reports/jobs/:jobId/pdf`
+
+Downloads the completed PDF as an `application/pdf` attachment. Returns `409`
+while the job is queued/running or if it failed, and `503` if PDF rendering is
+not configured.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `REPORT_PDF_RENDERER_URL` | *(empty)* | Headless HTML→PDF renderer endpoint (Gotenberg-style) |
+| `REPORT_PDF_TIMEOUT_MS` | `30000` | Renderer request timeout (ms) |
+| `REPORT_RENDER_CACHE_TTL` | `300` | TTL for cached rendered markdown (seconds) |
+
+---
+
 ## WebSocket Streaming
 
 The Prism server (started via `prism serve`) exposes a WebSocket endpoint at `/ws` for streaming live trace events from the replay engine to the web frontend.
@@ -674,6 +767,9 @@ The server is configured via environment variables:
 | `AI_DAILY_TOKEN_LIMIT` | `1000000` | Daily token budget |
 | `AI_MAX_CONCURRENT` | `5` | Max simultaneous AI requests |
 | `CACHE_DECODE_TTL` | `86400` | Cache TTL for decoded results (seconds) |
+| `REPORT_PDF_RENDERER_URL` | *(empty)* | Headless renderer endpoint for report PDF jobs |
+| `REPORT_PDF_TIMEOUT_MS` | `30000` | Report PDF renderer timeout (ms) |
+| `REPORT_RENDER_CACHE_TTL` | `300` | Cache TTL for rendered markdown reports (seconds) |
 | `CACHE_PROFILE_TTL` | `3600` | Cache TTL for profiled results (seconds) |
 | `DEDUP_WINDOW_MS` | `10000` | Deduplication window for identical requests (ms) |
 | `RPC_BREAKER_FAILURE_THRESHOLD` | `5` | Consecutive RPC failures before the circuit opens |
@@ -698,3 +794,7 @@ The server is configured via environment variables:
 | `GET` | `/api/ai/budget` | — | Get current token budget usage |
 | `DELETE` | `/api/ai/cache/:txHash` | — | Invalidate AI cache for a tx |
 | `DELETE` | `/api/ai/cache` | — | Clear entire AI cache |
+| `POST` | `/api/reports/render` | — | Render a report to deterministic Markdown |
+| `POST` | `/api/reports/pdf` | — | Queue asynchronous report PDF rendering |
+| `GET` | `/api/reports/jobs/:jobId` | — | Poll report render job lifecycle |
+| `GET` | `/api/reports/jobs/:jobId/pdf` | — | Download the completed PDF attachment |
