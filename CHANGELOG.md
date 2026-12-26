@@ -1,3 +1,10 @@
+# [1.9.0](https://github.com/DevNiola/Prism/compare/v1.8.0...v1.9.0) (2026-12-26)
+
+
+### Features
+
+* **server:** add fail-fast config validation, prod security checks, and redacted config dump ([#690](https://github.com/DevNiola/Prism/issues/690)) ([fdd1c30](https://github.com/DevNiola/Prism/commit/fdd1c30d7cc0e8c458b71ee53430afbfe70fb76c))
+
 # [1.8.0](https://github.com/DevNiola/Prism/compare/v1.7.0...v1.8.0) (2026-12-26)
 
 
