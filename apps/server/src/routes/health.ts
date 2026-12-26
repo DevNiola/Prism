@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { config } from "../config";
 import { getStatus } from "../redis";
 import { replayQueue } from "../workers/queue";
+import { sorobanRpc } from "../rpc/client";
 import { defaultRateLimiter } from "../middleware/rate-limiter";
 
 export const DEFAULT_PROBE_CACHE_TTL_MS = 5_000;

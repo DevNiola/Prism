@@ -72,6 +72,19 @@ export async function metricsRoutes(app: FastifyInstance) {
     void cacheHitsTotal;
     void cacheMissesTotal;
 
+    // Refresh RPC circuit-breaker gauge from the shared client's snapshot
+    try {
+      rpcBreakerState.set(
+        sorobanRpc.snapshot().state === "closed"
+          ? 0
+          : sorobanRpc.snapshot().state === "half-open"
+          ? 1
+          : 2,
+      );
+    } catch {
+      // Non-fatal
+    }
+
     const metricsOutput = await registry.metrics();
     return reply
       .header("Content-Type", registry.contentType)
