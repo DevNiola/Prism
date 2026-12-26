@@ -3,6 +3,7 @@
 import { useId, useState } from "react";
 import type { DecodedScValArgument, DiagnosticReport } from "@/lib/types";
 import { parseScValJson } from "@/lib/wasm";
+import GlossaryTerm from "@/components/shared/GlossaryTerm";
 
 export type WhatIfField = DecodedScValArgument;
 
@@ -109,7 +110,9 @@ export default function WhatIfEditor({
                 />
                 {scVal && (
                   <details open className="mt-2 text-xs text-slate-600">
-                    <summary className="cursor-pointer">ScVal preview</summary>
+                    <summary className="cursor-pointer">
+                      <GlossaryTerm slug="scval">ScVal preview</GlossaryTerm>
+                    </summary>
                     <pre className="mt-1 max-h-48 overflow-auto rounded bg-slate-100 p-2">{JSON.stringify(scVal, null, 2)}</pre>
                   </details>
                 )}

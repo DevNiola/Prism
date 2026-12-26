@@ -4,10 +4,11 @@
   "private": true,
   "description": "Soroban Transaction Debugger — From cryptic error to root cause in one command.",
   "scripts": {
-    "dev:web": "pnpm --filter grat-web dev",
+    "dev:web": "pnpm run build:glossary && pnpm --filter grat-web dev",
     "dev:server": "pnpm --filter grat-server dev",
     "build:taxonomy": "node scripts/build-taxonomy.js",
-    "build:web": "pnpm run build:taxonomy && pnpm --filter grat-web build",
+    "build:glossary": "node scripts/build-glossary.js",
+    "build:web": "pnpm run build:taxonomy && pnpm run build:glossary && pnpm --filter grat-web build",
     "build:server": "pnpm --filter grat-server build",
     "build:vscode": "pnpm --filter grat-vscode build",
     "build:wasm": "powershell -File scripts/build-wasm.ps1",

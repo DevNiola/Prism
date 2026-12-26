@@ -6,6 +6,8 @@ icon: "book"
 
 A quick reference for the core terms you will encounter while working with Soroban smart contracts and Prism's diagnostic tooling.
 
+Each `## Term` section below is the single source for that term's definition. The web app compiles this page into `apps/web/public/glossary.json` (`pnpm run build:glossary`) and renders the definitions as inline, keyboard-accessible tooltips wherever the terms appear in report copy, so the docs and the product can never drift apart.
+
 ## Footprint
 
 The set of ledger entries a transaction declares it will read or write. Soroban requires all accessed entries to be declared upfront in the footprint so the network can parallelize transaction execution. If a contract tries to access an entry that was not included in the footprint, the transaction fails immediately.

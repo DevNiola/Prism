@@ -11,6 +11,7 @@ import {
   ContextSummary,
 } from "@/components";
 import XdrViewer from "@/components/shared/XdrViewer";
+import GlossaryText from "@/components/shared/GlossaryText";
 import { stellarXdrTypes, type StellarXdrType } from "@/lib/wasm";
 import Button from "@/components/shared/Button";
 import type { DiagnosticReport } from "@/lib/types";
@@ -68,6 +69,9 @@ function DecodePageContent() {
           <p className="text-slate-400 max-w-xl mx-auto text-base md:text-lg">
             Diagnose cryptic Soroban execution failures, map raw error codes,
             and find suggested remedies instantly.
+          </p>
+          <p className="mt-2 text-xs text-slate-500 max-w-xl mx-auto">
+            <GlossaryText text="Terms like budget, footprint, auth entries, and ScVal are underlined — hover or focus them to read their glossary definition." />
           </p>
         </div>
 

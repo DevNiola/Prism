@@ -1,4 +1,6 @@
 import Skeleton from "@/components/shared/Skeleton";
+import GlossaryTerm from "@/components/shared/GlossaryTerm";
+import GlossaryText from "@/components/shared/GlossaryText";
 import type { DiagnosticEventEntry } from "@/lib/types";
 
 interface DiagnosticEventsProps {
@@ -65,7 +67,9 @@ export default function DiagnosticEvents({
 
   return (
     <div className="bg-white rounded-lg shadow p-6">
-      <h2 className="text-xl font-semibold mb-4">Diagnostic Events</h2>
+      <h2 className="text-xl font-semibold mb-4">
+        <GlossaryTerm slug="diagnostic-events">Diagnostic Events</GlossaryTerm>
+      </h2>
 
       {events.length > 0 ? (
         <div className={EVENT_LIST_CLASS}>
@@ -108,7 +112,7 @@ export default function DiagnosticEvents({
         </div>
       ) : (
         <p className={`py-8 text-center text-gray-500 ${EVENT_LIST_CLASS}`}>
-          No diagnostic events recorded.
+          <GlossaryText text="No diagnostic events recorded." />
         </p>
       )}
     </div>

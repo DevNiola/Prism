@@ -3,6 +3,8 @@
 import { useState, useEffect } from "react";
 import type { DiagnosticReport } from "@/lib/types";
 import SuggestedFixes from "./SuggestedFixes";
+import GlossaryText from "@/components/shared/GlossaryText";
+import Skeleton from "@/components/shared/Skeleton";
 import { SeverityBadge, getSeverityMeta } from "@/components/shared/SeverityBadge";
 
 const likelihoodRank = new Map([["high", 3], ["medium", 2], ["low", 1]]);
@@ -184,7 +186,7 @@ export default function ErrorCard({ report }: ErrorCardProps) {
           </div>
         </div>
         <p className="mt-5 pl-2 text-base leading-relaxed text-slate-100">
-          {report.summary}
+          <GlossaryText text={report.summary} />
         </p>
       </header>
 
@@ -199,7 +201,7 @@ export default function ErrorCard({ report }: ErrorCardProps) {
             What happened
           </h3>
           <p className="mt-2 whitespace-pre-line text-sm leading-relaxed text-slate-300">
-            {report.detailed_explanation}
+            <GlossaryText text={report.detailed_explanation} />
           </p>
         </section>
 
@@ -239,7 +241,7 @@ export default function ErrorCard({ report }: ErrorCardProps) {
                       <div className="min-w-0 flex-1">
                         {/* Plain-language description — always visible */}
                         <p className="text-sm leading-relaxed text-slate-200">
-                          {cause.description}
+                          <GlossaryText text={cause.description} />
                         </p>
                         <SeverityBadge
                           severity={
@@ -313,6 +315,37 @@ export default function ErrorCard({ report }: ErrorCardProps) {
 
         {/* Suggested fixes */}
         <SuggestedFixes fixes={report.suggested_fixes ?? []} />
+      </div>
+    </article>
+  );
+}
+
+/**
+ * Placeholder mirroring the report card layout (severity header, summary,
+ * explanation, collapsed root-cause list) so the page keeps its height while
+ * the diagnosis is still loading.
+ */
+export function ErrorCardSkeleton() {
+  return (
+    <article
+      className="mx-auto my-6 max-w-3xl overflow-hidden rounded-lg border border-slate-800 bg-slate-900 text-slate-100 shadow-xl"
+      aria-busy="true"
+    >
+      <header className="relative border-b border-slate-800 bg-slate-950/60 p-5 sm:p-6">
+        <span aria-hidden="true" className="absolute inset-y-0 left-0 w-1 bg-slate-700" />
+        <div className="pl-2">
+          <Skeleton tone="dark" className="h-4 w-40" />
+          <Skeleton tone="dark" className="mt-3 h-7 w-64" />
+          <Skeleton tone="dark" className="mt-2 h-4 w-28" />
+          <Skeleton tone="dark" className="mt-5 h-5 w-full" />
+          <Skeleton tone="dark" className="mt-2 h-5 w-3/4" />
+        </div>
+      </header>
+      <div className="space-y-7 p-5 sm:p-6">
+        <Skeleton tone="dark" className="h-4 w-24" />
+        <Skeleton tone="dark" className="h-4 w-full" />
+        <Skeleton tone="dark" className="h-4 w-5/6" />
+        <Skeleton tone="dark" className="h-16 w-full rounded border border-slate-800" />
       </div>
     </article>
   );

@@ -1,5 +1,6 @@
 import type { TransactionContext, FeeBreakdown } from "@/lib/types";
 import Skeleton from "@/components/shared/Skeleton";
+import GlossaryTerm from "@/components/shared/GlossaryTerm";
 
 interface Props {
   context?: TransactionContext;
@@ -167,7 +168,7 @@ function ResourcePanel({ context }: { context: TransactionContext }) {
         id="resource-usage-heading"
         className="text-xs font-semibold uppercase tracking-wider text-gray-500 mb-2"
       >
-        Resource Usage
+        <GlossaryTerm slug="budget">Resource Usage</GlossaryTerm>
       </h3>
       <div className="space-y-3">
         <UsageBar
@@ -266,7 +267,9 @@ export default function ContextSummary({ context, loading }: Props) {
             </span>
           </div>
           <div className="flex justify-between">
-            <span className="text-slate-400">Ledger</span>
+            <span className="text-slate-400">
+              <GlossaryTerm slug="ledger-sequence">Ledger Sequence</GlossaryTerm>
+            </span>
             <span className="text-slate-200">{context.ledger_sequence}</span>
           </div>
           {context.function_name && (

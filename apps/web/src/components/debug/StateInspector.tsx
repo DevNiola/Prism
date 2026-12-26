@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 
 import EmptyState from "@/components/shared/EmptyState";
+import GlossaryTerm from "@/components/shared/GlossaryTerm";
 
 const ROW_HEIGHT = 40;
 const VISIBLE_ROWS = 5;
@@ -203,7 +204,9 @@ export default function StateInspector({
         {/* Auth Context */}
         {authContext.length > 0 && (
           <div>
-            <h3 className="text-sm font-semibold text-gray-700 mb-2">Auth Invocations</h3>
+            <h3 className="text-sm font-semibold text-gray-700 mb-2">
+              <GlossaryTerm slug="auth-entries">Auth Invocations</GlossaryTerm>
+            </h3>
             <div className="space-y-1">
               {authContext.map((auth, idx) => (
                 <div
