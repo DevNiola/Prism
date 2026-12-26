@@ -6,8 +6,12 @@ on:
     - cron: "0 6 * * *"
   workflow_dispatch: {}
 
+# OIDC requires id-token: write so the workflow can request a short-lived token
+# from GitHub's identity provider and exchange it for AWS credentials.
+# No static AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY are used.
 permissions:
   contents: read
+  id-token: write   # required for OIDC credential exchange
   issues: write
 
 jobs:
@@ -28,12 +32,22 @@ jobs:
         with:
           terraform_version: ${{ env.TF_VERSION }}
 
-      - name: Configure AWS credentials
+      # -----------------------------------------------------------------
+      # OIDC-based AWS authentication.
+      # The IAM role ARN is stored as a repository/environment secret so it
+      # never appears in code.  The role's trust policy must allow
+      # token.actions.githubusercontent.com to assume it with the
+      # sub condition matching this repo and workflow.
+      # Static credentials (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY) have
+      # been removed — OIDC is the only authentication path.
+      # -----------------------------------------------------------------
+      - name: Configure AWS credentials via OIDC
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          role-to-assume: ${{ secrets.AWS_OIDC_ROLE_ARN }}
           aws-region: ${{ secrets.AWS_REGION || 'us-east-1' }}
+          # Token duration limited to what the job needs; default 1 h is fine.
+          role-duration-seconds: 3600
 
       - name: Terraform Init
         working-directory: ${{ env.TF_DIR }}
@@ -75,7 +89,7 @@ jobs:
 
             const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
             const body = [
-              '## ⚠️ Terraform Drift Detected',
+              '## ⚠ Terraform Drift Detected',
               '',
               `A scheduled drift check found differences between the Terraform state and live AWS infrastructure.`,
               `Run: ${runUrl}`,
