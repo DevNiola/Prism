@@ -1,0 +1,30 @@
+---
+title: "API Reference"
+description: "Complete reference for the Grat Rust library API and the Grat HTTP server API."
+---
+
+## Rust library API
+
+These functions are exported from `grat-core` and used by the CLI, the web app (via WASM), and third-party integrations.
+
+| Function | Description |
+|---|---|
+| [`decode_error`](/api/decode-error) | Classify and enrich a transaction error from result XDR |
+| [`resolve_contract_error`](/api/resolve-contract-error) | Map a numeric contract error code to its enum name via WASM metadata |
+| [`replay_transaction`](/api/replay-transaction) | Replay a transaction and return a full execution trace |
+| [`profile_transaction`](/api/profile-transaction) | Identify resource hotspots from a trace |
+| [`diff_state`](/api/diff-state) | Compare pre- and post-execution ledger states |
+
+## HTTP server API
+
+The Grat server exposes a REST API used by the web frontend and the CLI.
+
+| Route | Description |
+|---|---|
+| [`GET /health`](/api/http-health) | Server health check |
+| [Session API](/api/http-session) | Create, read, update, and delete CLI debug sessions |
+| [AI Explain API](/api/http-ai) | Generate AI-powered explanations for diagnostic reports |
+
+## Regeneration
+
+The API reference pages are generated from the server route definitions and the Rust source types. When a route or type changes, update the corresponding `.mdx` file and open a pull request. CI validates that the documentation files are present and syntactically correct on every push.

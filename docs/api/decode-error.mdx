@@ -1,14 +1,94 @@
 ---
-title: "Decode an error"
-description: "Decode a Soroban transaction failure into a diagnostic report."
+title: "decode_error"
+description: "Classify and enrich a Soroban transaction error from its result XDR."
 ---
 
-The Fastify server does not expose an HTTP route for decoding transaction errors. Run the CLI with a failed transaction hash on the selected network.
+## Signature
 
-```bash
-cargo run -p grat-cli -- --network testnet --output json decode "$TX_HASH"
+```rust
+pub async fn decode_error(
+    result_xdr: &str,
+    network: &NetworkConfig,
+) -> Result<DiagnosticReport, GratError>
 ```
 
-The JSON output is a diagnostic report with fields such as `error_name`, `severity`, and `summary`. Browser integrations can call the WASM export `decode_error(tx_result_json)` with a serialized Soroban RPC transaction result and receive a diagnostic report or a decoding error.
+## Description
 
-The Fastify API can [explain an existing report](https://github.com/DevNiola/Prism/blob/main/docs/api-reference.md#post-apiaiexplain) after you decode it.
+Decodes a base64-encoded Soroban transaction result XDR into a structured diagnostic report. It classifies the error category, looks up matching taxonomy entries, and returns all context needed to render a human-readable explanation.
+
+This is the entry point for Tier 1 diagnostics. It does not replay the transaction or fetch ledger state — it works purely from the XDR you already have.
+
+## Parameters
+
+| Parameter | Type | Description |
+|---|---|---|
+| `result_xdr` | `&str` | Base64-encoded `TransactionResult` XDR |
+| `network` | `&NetworkConfig` | RPC endpoint and timeout config — used only when the XDR references a contract error that needs WASM metadata |
+
+## Return value
+
+Returns `DiagnosticReport` on success.
+
+```rust
+pub struct DiagnosticReport {
+    pub error_category: ErrorCategory,
+    pub error_name:     String,
+    pub error_code:     Option<u32>,
+    pub severity:       String,
+    pub summary:        String,
+    pub detailed_explanation: String,
+    pub common_causes:  Vec<TaxonomyCause>,
+    pub suggested_fixes: Vec<TaxonomyFix>,
+    pub transaction_context: TransactionContext,
+}
+```
+
+## Errors
+
+| Variant | When |
+|---|---|
+| `GratError::XdrError` | `result_xdr` is not valid base64 or cannot be decoded as `TransactionResult` |
+| `GratError::RpcError` | Network call failed while fetching WASM metadata for a contract error |
+| `GratError::TaxonomyError` | Taxonomy database could not be loaded |
+
+## Example request (fixture)
+
+```json
+{
+  "status": "FAILED",
+  "hash": "789abc123def456789abc123def456789abc123def456789abc123def456789a",
+  "ledger": 50200,
+  "resultXdr": "AAAAAAAAAGT/////AAAAAQAAAAAAAAAB////8QAAAAM=",
+  "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"
+}
+```
+
+## Example response
+
+```json
+{
+  "error_category": "Contract",
+  "error_name": "ContractError",
+  "error_code": 3,
+  "severity": "Error",
+  "summary": "Contract error: the contract's own logic rejected this call.",
+  "detailed_explanation": "Unlike host errors, contract errors are defined by the contract author ...",
+  "common_causes": [
+    { "description": "Business logic assertion failure", "likelihood": "high" }
+  ],
+  "suggested_fixes": [
+    { "description": "Use grat's contract error resolver", "difficulty": "easy", "requires_upgrade": false }
+  ],
+  "transaction_context": {
+    "hash": "789abc123...",
+    "ledger": 50200
+  }
+}
+```
+
+## CLI equivalent
+
+```bash
+grat decode <TX_HASH>
+grat decode <TX_HASH> --output json
+```

@@ -1,0 +1,175 @@
+---
+title: "Session API"
+description: "Create and manage CLI debug sessions that stream trace data to the web frontend."
+---
+
+## Overview
+
+A session ties a CLI trace stream to a frontend WebSocket connection. The CLI creates a session at startup, pushes incremental trace snapshots over the session API, and the frontend polls or bootstraps from those snapshots.
+
+Sessions expire after **1 hour** of inactivity unless the CLI sends periodic heartbeats.
+
+---
+
+## POST /api/session
+
+Create a new debug session.
+
+### Request body
+
+```json
+{
+  "txHash": "abc123...",
+  "network": "testnet",
+  "wsUrl":   "wss://your-server/ws/trace/abc123..."
+}
+```
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `txHash` | `string` | ✅ | Transaction hash being debugged |
+| `network` | `string` | ✅ | Stellar network name (e.g. `"testnet"`, `"mainnet"`) |
+| `wsUrl` | `string` | ✅ | Full WebSocket URL the frontend should connect to |
+
+### Response `201 Created`
+
+```json
+{
+  "sessionId": "a1b2c3d4...",
+  "token":     "e5f6a7b8...",
+  "wsUrl":     "wss://your-server/ws/trace/abc123...",
+  "createdAt": "2024-05-01T12:00:00.000Z"
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `sessionId` | `string` | Opaque session identifier — share with the frontend |
+| `token` | `string` | Bearer token for authenticated calls — only returned on creation; treat as a secret |
+| `wsUrl` | `string` | WebSocket URL echoed back |
+| `createdAt` | `string` | ISO 8601 creation timestamp |
+
+---
+
+## GET /api/session/:sessionId
+
+Retrieve a session by ID. The secret `token` is not returned here.
+
+### Path parameters
+
+| Parameter | Type | Description |
+|---|---|---|
+| `sessionId` | `string` | Session identifier from the creation response |
+
+### Response `200 OK`
+
+```json
+{
+  "status": "active",
+  "session": {
+    "sessionId":     "a1b2c3d4...",
+    "txHash":        "abc123...",
+    "network":       "testnet",
+    "wsUrl":         "wss://...",
+    "createdAt":     "2024-05-01T12:00:00.000Z",
+    "updatedAt":     "2024-05-01T12:01:30.000Z",
+    "traceSnapshot": null
+  }
+}
+```
+
+### Response `404 Not Found`
+
+```json
+{
+  "status": "not_found",
+  "message": "Session 'a1b2c3d4...' does not exist or has expired."
+}
+```
+
+---
+
+## PATCH /api/session/:sessionId/snapshot
+
+Push an updated trace snapshot. Requires a valid bearer token.
+
+### Headers
+
+```http
+Authorization: Bearer <token>
+```
+
+### Request body
+
+```json
+{
+  "snapshot": {
+    "ledger_sequence": 50000,
+    "nodes":           [],
+    "resource_profile": null,
+    "state_diff":      [],
+    "completed":       false,
+    "error":           null
+  }
+}
+```
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ledger_sequence` | `number` | ✅ | Ledger at which this snapshot was captured |
+| `nodes` | `array` | ✅ | Trace call-tree nodes received so far |
+| `resource_profile` | `object \| null` | ✅ | Resource usage summary, or `null` if not yet available |
+| `state_diff` | `array` | ✅ | Ledger state diff entries received so far |
+| `completed` | `boolean` | ✅ | `true` when the trace stream has finished |
+| `error` | `string` | — | Error message if the trace ended with a failure |
+
+### Response `200 OK`
+
+```json
+{ "status": "ok" }
+```
+
+### Error responses
+
+| Status | Meaning |
+|---|---|
+| `401` | `Authorization` header missing |
+| `403` | Token does not match the session |
+| `404` | Session not found or expired |
+
+---
+
+## POST /api/session/:sessionId/heartbeat
+
+Extend the session TTL (1 hour from now) without changing data.
+
+### Headers
+
+```http
+Authorization: Bearer <token>
+```
+
+### Response `200 OK`
+
+```json
+{
+  "status":    "ok",
+  "updatedAt": "2024-05-01T12:05:00.000Z"
+}
+```
+
+---
+
+## DELETE /api/session/:sessionId
+
+Close and remove a session immediately.
+
+### Headers
+
+```http
+Authorization: Bearer <token>
+```
+
+### Response `204 No Content`
+
+No body.

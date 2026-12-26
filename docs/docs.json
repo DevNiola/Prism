@@ -160,11 +160,15 @@
           {
             "group": "API Reference",
             "pages": [
+              "api/index",
               "api/decode-error",
               "api/resolve-contract-error",
               "api/replay-transaction",
               "api/profile-transaction",
-              "api/diff-state"
+              "api/diff-state",
+              "api/http-health",
+              "api/http-session",
+              "api/http-ai"
             ]
           },
           {
