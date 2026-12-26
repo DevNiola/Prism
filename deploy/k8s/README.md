@@ -168,3 +168,39 @@ Resource requests and limits are set directly in the deployment manifests (`base
 | web | 100 m CPU / 128 Mi | 500 m / 512 Mi | 250 m / 256 Mi | 1000 m / 1 Gi |
 
 Requests are sized from observed p50 usage in staging; limits cap runaway memory allocation. Adjust requests in `base/` and limits in `overlays/production/patches/resources.yaml` as profiling data evolves.
+## Verifying container image signatures
+
+All official Prism container images (`ghcr.io/devniola/prism-server` and
+`ghcr.io/devniola/prism-web`) are signed in CI using Sigstore Cosign keyless
+OIDC signing bound to the GitHub Actions release workflow.
+
+### Manual verification
+
+Run the verification script against the latest images (or pass specific tags /
+digests as arguments):
+
+```sh
+./deploy/scripts/verify-image.sh
+./deploy/scripts/verify-image.sh ghcr.io/devniola/prism-server:1.7.0
+```
+
+Or run `cosign verify` directly:
+
+```sh
+cosign verify \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+  --certificate-identity-regexp "^https://github\.com/DevNiola/Prism/\.github/workflows/container-build\.yml@refs/tags/v.*$" \
+  ghcr.io/devniola/prism-server:latest
+```
+
+### Kubernetes admission verification (Kyverno)
+
+To enforce signature verification at admission time in Kubernetes clusters
+running Kyverno, apply the bundled policy:
+
+```sh
+kubectl apply -f deploy/k8s/policies/verify-prism-images.yaml
+```
+
+The policy blocks unsigned or tampered `prism-server` and `prism-web` images
+and mutates mutable tags to verified immutable `sha256` digests.

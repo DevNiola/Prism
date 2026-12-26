@@ -73,11 +73,29 @@ jobs:
           cache-from: type=gha,scope=prism-${{ matrix.app }}
           cache-to: type=gha,scope=prism-${{ matrix.app }},mode=max
       - uses: sigstore/cosign-installer@v4.1.3
-      - name: Sign image index with GitHub OIDC
+      - name: Sign image index with GitHub OIDC (keyless)
         env:
           IMAGE: ${{ steps.image.outputs.name }}
           DIGEST: ${{ steps.build.outputs.digest }}
-        run: cosign sign --yes "$IMAGE@$DIGEST"
+          COMMIT_SHA: ${{ github.sha }}
+          RELEASE_TAG: ${{ env.RELEASE_TAG }}
+          REPO: ${{ github.repository }}
+        run: |
+          cosign sign --yes \
+            -a "org.opencontainers.image.revision=$COMMIT_SHA" \
+            -a "org.opencontainers.image.version=$RELEASE_TAG" \
+            -a "org.opencontainers.image.source=https://github.com/$REPO" \
+            "$IMAGE@$DIGEST"
+      - name: Verify keyless cosign signature
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          REPO: ${{ github.repository }}
+        run: |
+          cosign verify \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            --certificate-identity-regexp "^https://github\\.com/${REPO}/\\.github/workflows/container-build\\.yml@refs/tags/v.*$" \
+            "$IMAGE@$DIGEST"
       - name: Publish release tags for the signed digest
         env:
           IMAGE: ${{ steps.image.outputs.name }}

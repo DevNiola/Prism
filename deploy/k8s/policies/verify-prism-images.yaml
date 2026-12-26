@@ -1,0 +1,52 @@
+# Kyverno admission policy enforcing keyless Cosign signature verification for
+# Prism server and web container images published via GitHub Actions OIDC.
+#
+# Prerequisites:
+#   - Kyverno >= 1.11 installed in the cluster
+#   - Cluster nodes / Kyverno admission controller able to reach Rekor/Fulcio
+#     (or configured with an internal TUF mirror for air-gapped clusters)
+#
+# Apply with:
+#   kubectl apply -f deploy/k8s/policies/verify-prism-images.yaml
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: verify-prism-images
+  annotations:
+    policies.kyverno.io/title: Verify Prism Container Images
+    policies.kyverno.io/category: Supply Chain Security
+    policies.kyverno.io/severity: high
+    policies.kyverno.io/subject: Pod
+    policies.kyverno.io/description: >-
+      Ensures all Prism server and web container images deployed to Kubernetes
+      carry a valid Sigstore Cosign keyless signature produced by the official
+      DevNiola/Prism GitHub Actions container-build workflow on a release tag.
+spec:
+  validationFailureAction: Enforce
+  background: false
+  webhookTimeoutSeconds: 30
+  failurePolicy: Fail
+  rules:
+    - name: verify-prism-cosign-oidc-signature
+      match:
+        any:
+          - resources:
+              kinds:
+                - Pod
+      verifyImages:
+        - imageReferences:
+            - "ghcr.io/devniola/prism-server:*"
+            - "ghcr.io/devniola/prism-server@sha256:*"
+            - "ghcr.io/devniola/prism-web:*"
+            - "ghcr.io/devniola/prism-web@sha256:*"
+          mutateDigest: true
+          verifyDigest: true
+          required: true
+          attestors:
+            - count: 1
+              entries:
+                - keyless:
+                    issuer: "https://token.actions.githubusercontent.com"
+                    subjectRegExp: "^https://github\\.com/DevNiola/Prism/\\.github/workflows/container-build\\.yml@refs/tags/v.*$"
+                    rekor:
+                      url: "https://rekor.sigstore.dev"
