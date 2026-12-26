@@ -59,7 +59,7 @@ Each release also includes `all-sha256sums.txt` so you can verify every download
 ### Build from Source
 
 1. **Prerequisites**:
-   - Rust 1.77 or higher.
+   - Rust 1.77 or higher. (enforced by CI)
    - Node.js 20 or higher.
    - pnpm installed.
 
