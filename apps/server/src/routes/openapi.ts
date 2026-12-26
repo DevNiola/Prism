@@ -3,6 +3,10 @@ import type { FastifyInstance } from "fastify";
 /**
  * OpenAPI 3.1 document describing all v1 API routes.
  * Served at GET /v1/openapi.json — keep in sync with routes/*.ts.
+ *
+ * Path keys below are authored against the legacy /api prefixes for review
+ * convenience and are rewritten to the stable /api/v1 surface at serve time;
+ * the legacy alias is deprecated and emits Sunset/Deprecation headers.
  */
 const openapiDocument = {
   openapi: "3.1.0",
@@ -534,6 +538,26 @@ export async function openapiRoute(app: FastifyInstance) {
   app.get("/v1/openapi.json", async (_request, reply) => {
     return reply
       .header("Content-Type", "application/json")
-      .send(openapiDocument);
+      .send(versionedOpenApiDocument);
   });
 }
+
+/**
+ * Rewrite the authored `/api/...` path keys onto the stable `/api/v1/...`
+ * surface so the published contract always describes the versioned routes.
+ */
+const versionedOpenApiDocument = {
+  ...openapiDocument,
+  info: {
+    ...openapiDocument.info,
+    description:
+      "Machine-readable contract for the Grat Soroban transaction debugger server. " +
+      "The stable surface is /api/v1; unversioned /api paths are a deprecated alias served during the dual-run window.",
+  },
+  paths: Object.fromEntries(
+    Object.entries(openapiDocument.paths).map(([path, definition]) => [
+      path.replace(/^\/api\//, "/api/v1/"),
+      definition,
+    ]),
+  ),
+};

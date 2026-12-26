@@ -12,6 +12,11 @@ import { SessionStore } from "./session-store";
 import { shutdownWorker } from "./workers/replay.worker";
 import { shutdownReportWorker } from "./workers/report.worker";
 import { registerErrorHandler } from "./middleware/error-handler";
+import {
+  registerApiVersioning,
+  SUPPORTED_API_MAJOR_VERSION,
+  VERSIONED_PREFIX,
+} from "./middleware/version";
 
 // Validate configuration on startup
 assertValidConfig(config);
@@ -163,6 +168,14 @@ server.addHook("onClose", async () => {
 // ---------------------------------------------------------------------------
 registerErrorHandler(server);
 
+// ---------------------------------------------------------------------------
+// API versioning: /api/v1 is the stable surface; the legacy /api alias stays
+// mounted (deprecated, with Sunset/Deprecation headers) for the dual-run
+// window documented in docs/api-reference.md. Unknown major versions are
+// rejected with structured guidance before any route handler runs.
+// ---------------------------------------------------------------------------
+registerApiVersioning(server);
+
 server.get("/api/budget-thresholds", async (_request, reply) => {
   return reply
     .header("Access-Control-Allow-Origin", "*")
@@ -179,6 +192,31 @@ server.register(aiRoutes, { prefix: "/api" });
 server.register(cacheRoutes, { prefix: "/api" });
 server.register(configRoutes, { prefix: "/api" });
 server.register(openapiRoute);
+
+/** Route plugins that make up the versioned API surface. */
+const apiRoutePlugins = [
+  replayRoutes,
+  sessionRoutes,
+  aiRoutes,
+  cacheRoutes,
+  metricsRoutes,
+];
+
+// Stable surface: /api/v1/...
+for (const plugin of apiRoutePlugins) {
+  server.register(plugin, { prefix: VERSIONED_PREFIX });
+}
+
+// Deprecated legacy alias: /api/... — kept for the documented dual-run window.
+if (config.apiVersioning.legacyAliasEnabled) {
+  for (const plugin of apiRoutePlugins) {
+    server.register(plugin, { prefix: "/api" });
+  }
+}
+server.log.info(
+  { supported_major_version: SUPPORTED_API_MAJOR_VERSION, sunset: config.apiVersioning.sunsetHttpDate },
+  "API versioning enabled",
+);
 
 // ---------------------------------------------------------------------------
 // Start

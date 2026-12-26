@@ -6,11 +6,40 @@ For copyable requests and sample responses for the registered routes, see the [H
 
 **Default base URL:** `http://localhost:3001`
 
+## API Versioning and Deprecation
+
+The stable API is served under `/api/v1`. The unversioned `/api` prefix remains
+available as a deprecated alias during the dual-run period; new clients should
+use `/api/v1` for every endpoint. The machine-readable contract is available at
+`/v1/openapi.json`.
+
+The legacy alias emits `Deprecation`, `Sunset`, `Warning`, and `Link` response
+headers that point clients to the equivalent `/api/v1` route. The default
+Sunset date is **December 22, 2027 at 00:00 UTC** and can be overridden with
+`API_SUNSET_DATE` (an HTTP-date or ISO 8601 timestamp). Set
+`API_LEGACY_ALIAS=false` to disable the alias.
+`Deprecation` uses the standardized Structured Field Date format; `Sunset`
+uses an HTTP-date.
+
+Deprecation follows this policy:
+
+1. **Announce:** publish the migration guidance and Sunset date in the API
+   reference and response headers.
+2. **Dual-run:** keep `/api/v1` and the deprecated alias available until the
+   Sunset date, giving clients time to migrate.
+3. **Remove:** after the announced date, disable the alias and remove its
+   compatibility routes in a release with a migration notice.
+
+Requests for an unsupported numeric major version (for example `/api/v2/...`)
+receive a structured `404` response with the supported version and migration
+guidance. No future major version is implied by the current `/api/v1` contract.
+
 ---
 
 ## Table of Contents
 
 - [Authentication](#authentication)
+- [API Versioning and Deprecation](#api-versioning-and-deprecation)
 - [Error Response Format](#error-response-format)
 - [Health](#health)
 - [Replay](#replay)
@@ -28,7 +57,7 @@ Most endpoints are public. Endpoints that mutate session state (`PATCH`, `POST /
 Authorization: Bearer <token>
 ```
 
-The token is a secret issued only at session creation (`POST /api/session`). It is never returned by `GET /api/session/:sessionId`, so store it securely immediately after creation.
+The token is a secret issued only at session creation (`POST /api/v1/session`). It is never returned by `GET /api/v1/session/:sessionId`, so store it securely immediately after creation.
 
 ---
 
@@ -107,7 +136,7 @@ Every state transition is logged and exported as `prism_rpc_breaker_state` (0 cl
 
 A *session* is a shared state object created by the CLI and consumed by the web dashboard. The CLI creates a session when it starts a `replay`, then pushes trace snapshots as the replay progresses. The web dashboard polls the session to bootstrap or to reconnect.
 
-### `POST /api/session`
+### `POST /api/v1/session`
 
 Creates a new debug session. Returns a `sessionId` and a secret `token` that the CLI must include on subsequent authenticated calls.
 
@@ -143,7 +172,7 @@ Creates a new debug session. Returns a `sessionId` and a secret `token` that the
 **Example:**
 
 ```bash
-curl -X POST http://localhost:3001/api/session \
+curl -X POST http://localhost:3001/api/v1/session \
   -H "Content-Type: application/json" \
   -d '{
     "txHash": "d5c3b2a1...",
@@ -154,7 +183,7 @@ curl -X POST http://localhost:3001/api/session \
 
 ---
 
-### `GET /api/session/:sessionId`
+### `GET /api/v1/session/:sessionId`
 
 Retrieves the public metadata for a session. The secret token is **not** returned here.
 
@@ -192,12 +221,12 @@ Retrieves the public metadata for a session. The secret token is **not** returne
 **Example:**
 
 ```bash
-curl http://localhost:3001/api/session/ses_a1b2c3d4
+curl http://localhost:3001/api/v1/session/ses_a1b2c3d4
 ```
 
 ---
 
-### `PATCH /api/session/:sessionId/snapshot`
+### `PATCH /api/v1/session/:sessionId/snapshot`
 
 Updates the trace snapshot stored on the session. The CLI calls this after each batch of streamed trace nodes so the frontend can bootstrap from a mid-stream state if it joins late or reconnects.
 
@@ -256,7 +285,7 @@ Updates the trace snapshot stored on the session. The CLI calls this after each 
 **Example:**
 
 ```bash
-curl -X PATCH http://localhost:3001/api/session/ses_a1b2c3d4/snapshot \
+curl -X PATCH http://localhost:3001/api/v1/session/ses_a1b2c3d4/snapshot \
   -H "Authorization: Bearer tok_e5f6g7h8i9j0" \
   -H "Content-Type: application/json" \
   -d '{
@@ -272,7 +301,7 @@ curl -X PATCH http://localhost:3001/api/session/ses_a1b2c3d4/snapshot \
 
 ---
 
-### `POST /api/session/:sessionId/heartbeat`
+### `POST /api/v1/session/:sessionId/heartbeat`
 
 Resets the session's expiry timer. The CLI sends this periodically during long-running replays to prevent the session from expiring on the server.
 
@@ -296,13 +325,13 @@ Resets the session's expiry timer. The CLI sends this periodically during long-r
 **Example:**
 
 ```bash
-curl -X POST http://localhost:3001/api/session/ses_a1b2c3d4/heartbeat \
+curl -X POST http://localhost:3001/api/v1/session/ses_a1b2c3d4/heartbeat \
   -H "Authorization: Bearer tok_e5f6g7h8i9j0"
 ```
 
 ---
 
-### `DELETE /api/session/:sessionId`
+### `DELETE /api/v1/session/:sessionId`
 
 Deletes a session. The CLI calls this when the user stops the replay (e.g. `Ctrl+C`).
 
@@ -319,7 +348,7 @@ Deletes a session. The CLI calls this when the user stops the replay (e.g. `Ctrl
 **Example:**
 
 ```bash
-curl -X DELETE http://localhost:3001/api/session/ses_a1b2c3d4 \
+curl -X DELETE http://localhost:3001/api/v1/session/ses_a1b2c3d4 \
   -H "Authorization: Bearer tok_e5f6g7h8i9j0"
 ```
 
@@ -329,7 +358,7 @@ curl -X DELETE http://localhost:3001/api/session/ses_a1b2c3d4 \
 
 The AI endpoints wrap an OpenAI-compatible LLM to generate human-friendly explanations of diagnostic reports. They enforce per-hour and per-day token budgets and deduplicate identical in-flight requests.
 
-### `POST /api/ai/explain`
+### `POST /api/v1/ai/explain`
 
 Submits a `DiagnosticReport` and returns an AI-generated explanation with plain English description and suggested fixes.
 
@@ -410,7 +439,7 @@ Submits a `DiagnosticReport` and returns an AI-generated explanation with plain 
 **Example:**
 
 ```bash
-curl -X POST http://localhost:3001/api/ai/explain \
+curl -X POST http://localhost:3001/api/v1/ai/explain \
   -H "Content-Type: application/json" \
   -d '{
     "report": { "error_name": "CPUExceeded", "severity": "Error", "summary": "..." },
@@ -461,12 +490,12 @@ Returns the current token usage and remaining budget for the active billing wind
 **Example:**
 
 ```bash
-curl http://localhost:3001/api/ai/budget
+curl http://localhost:3001/api/v1/ai/budget
 ```
 
 ---
 
-### `DELETE /api/ai/cache/:txHash`
+### `DELETE /api/v1/ai/cache/:txHash`
 
 Invalidates all cached AI explanations for a specific transaction hash. Useful after re-deploying a contract to force a fresh explanation.
 
@@ -488,12 +517,12 @@ Invalidates all cached AI explanations for a specific transaction hash. Useful a
 **Example:**
 
 ```bash
-curl -X DELETE http://localhost:3001/api/ai/cache/d5c3b2a1...
+curl -X DELETE http://localhost:3001/api/v1/ai/cache/d5c3b2a1...
 ```
 
 ---
 
-### `DELETE /api/ai/cache`
+### `DELETE /api/v1/ai/cache`
 
 Clears the entire AI response cache.
 
@@ -508,7 +537,7 @@ Clears the entire AI response cache.
 **Example:**
 
 ```bash
-curl -X DELETE http://localhost:3001/api/ai/cache
+curl -X DELETE http://localhost:3001/api/v1/ai/cache
 ```
 
 ---
