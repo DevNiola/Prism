@@ -85,6 +85,12 @@
               "guides/contributing-taxonomy",
               "guides/performance-tuning"
             ]
+          },
+          {
+            "group": "Examples",
+            "pages": [
+              "examples"
+            ]
           }
         ]
       }
