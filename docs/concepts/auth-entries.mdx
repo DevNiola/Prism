@@ -1,0 +1,268 @@
+---
+title: "Authorization Entries"
+description: "Schema, detection logic, and examples for auth_entries in Prism diagnostic reports."
+---
+
+## Overview
+
+Every Soroban transaction carries one or more authorization entries that describe *who* authorized *what*. Prism decodes these into a structured `auth_entries` array included in diagnostic reports, giving you a clear view of the authorization chain without manually parsing XDR.
+
+This page covers the `auth_entries` schema, how Prism maps XDR `ScAddress` variants to authorization types, edge cases (including `SourceAccount`), and the backward-compatibility note for `auth_signatures`.
+
+---
+
+## Schema
+
+Each element of `auth_entries` is an `AuthChain` object:
+
+```json
+{
+  "credential": { ... },
+  "invocations": [ ... ]
+}
+```
+
+### `credential`
+
+The credential proves *who* authorized the entry. It is a tagged union with two variants:
+
+#### `SourceAccount`
+
+```json
+{
+  "credential": {
+    "kind": "source_account"
+  }
+}
+```
+
+The transaction's source account implicitly authorizes these invocations. No nonce or expiry ledger is present because the account's sequence number already provides replay protection at the transaction level.
+
+#### `Address`
+
+```json
+{
+  "credential": {
+    "kind": "address",
+    "address": "GABC...XYZ",
+    "auth_type": "ed25519",
+    "nonce": 42,
+    "signature_expiration_ledger": 54321,
+    "signed": true
+  }
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `address` | string | Strkey-encoded address. `G…` for Ed25519 accounts; `C…` for Smart Wallet contracts. |
+| `auth_type` | `"ed25519"` \| `"smart_wallet"` | Authorization type inferred from the `ScAddress` variant. |
+| `contract_id` | string? | Present only for Smart Wallet credentials. Equals `address`. Absent for Ed25519. |
+| `nonce` | integer | Replay-protection nonce. Must be unique and monotonically increasing per address. |
+| `signature_expiration_ledger` | integer | Last ledger at which this authorization is valid. Expired entries cause transaction failure. |
+| `signed` | boolean | `false` if the signature payload is `Void` (pre-auth stub); `true` if a non-Void payload is present. |
+
+### `invocations`
+
+A depth-first flattening of the authorized invocation tree. Each node:
+
+```json
+{
+  "contract_address": "CABC...XYZ",
+  "function": "transfer",
+  "arg_count": 3,
+  "kind": "contract_fn",
+  "sub_invocations": []
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `contract_address` | string? | Strkey of the target contract. Absent for `create_contract` host calls. |
+| `function` | string? | Name of the authorized function. Absent for `create_contract`. |
+| `arg_count` | integer | Number of arguments passed. |
+| `kind` | `"contract_fn"` \| `"create_contract"` | Whether this is a regular function call or a host-level contract creation. |
+| `sub_invocations` | array | Child invocations authorized under this node (may be empty). |
+
+---
+
+## Authorization type detection
+
+Prism infers `auth_type` by inspecting the `ScAddress` variant of the XDR credential:
+
+| `ScAddress` variant | Strkey prefix | `auth_type` |
+|--------------------|---------------|-------------|
+| `AccountId` (`PublicKey::PublicKeyTypeEd25519`) | `G…` | `"ed25519"` |
+| `Contract` (`Hash`) | `C…` | `"smart_wallet"` |
+
+**Ed25519** accounts use a simple key-pair signature. The credential carries only the account public key; `contract_id` is omitted from the serialized output.
+
+**Smart Wallet** contracts implement their own verification logic (passkeys, multi-sig, threshold schemes, etc.). When Prism detects a `Contract` address, it sets `auth_type: "smart_wallet"` and populates `contract_id` with the same value as `address`.
+
+---
+
+## `SourceAccount` — the untyped credential
+
+When an entry uses `SorobanCredentials::SourceAccount`, there is no explicit address to type. Prism represents this as:
+
+```json
+{ "kind": "source_account" }
+```
+
+There is no `auth_type`, `nonce`, `signed`, or `address` field. The source account's authorization is implicit — the transaction's sequence number and fee-account signature cover it.
+
+**Implication for consumers**: always check `credential.kind` before accessing `credential.address`. Do not assume `address` is present.
+
+---
+
+## JSON examples
+
+### Ed25519 credential with a single function call
+
+```json
+{
+  "credential": {
+    "kind": "address",
+    "address": "GAHJJJKMOKYE4RVPZEWZTKH5FVI4PA3VL7GK2LFNUBSGBWE3KFHPSYT",
+    "auth_type": "ed25519",
+    "nonce": 1,
+    "signature_expiration_ledger": 55000,
+    "signed": true
+  },
+  "invocations": [
+    {
+      "contract_address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4",
+      "function": "transfer",
+      "arg_count": 3,
+      "kind": "contract_fn",
+      "sub_invocations": []
+    }
+  ]
+}
+```
+
+### Smart Wallet credential
+
+```json
+{
+  "credential": {
+    "kind": "address",
+    "address": "CBIW4UNCOMMON3AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC5",
+    "auth_type": "smart_wallet",
+    "contract_id": "CBIW4UNCOMMON3AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC5",
+    "nonce": 7,
+    "signature_expiration_ledger": 55010,
+    "signed": true
+  },
+  "invocations": [
+    {
+      "contract_address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4",
+      "function": "approve",
+      "arg_count": 2,
+      "kind": "contract_fn",
+      "sub_invocations": []
+    }
+  ]
+}
+```
+
+### SourceAccount credential
+
+```json
+{
+  "credential": {
+    "kind": "source_account"
+  },
+  "invocations": [
+    {
+      "contract_address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4",
+      "function": "claim",
+      "arg_count": 1,
+      "kind": "contract_fn",
+      "sub_invocations": []
+    }
+  ]
+}
+```
+
+### Mixed transaction (Ed25519 + Smart Wallet in the same transaction)
+
+A transaction can carry multiple `auth_entries`. Each entry is decoded independently:
+
+```json
+[
+  {
+    "credential": {
+      "kind": "address",
+      "address": "GAHJJJKMOKYE4RVPZEWZTKH5FVI4PA3VL7GK2LFNUBSGBWE3KFHPSYT",
+      "auth_type": "ed25519",
+      "nonce": 1,
+      "signature_expiration_ledger": 55000,
+      "signed": true
+    },
+    "invocations": [
+      {
+        "contract_address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4",
+        "function": "multi_party_transfer",
+        "arg_count": 2,
+        "kind": "contract_fn",
+        "sub_invocations": []
+      }
+    ]
+  },
+  {
+    "credential": {
+      "kind": "address",
+      "address": "CBIW4UNCOMMON3AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC5",
+      "auth_type": "smart_wallet",
+      "contract_id": "CBIW4UNCOMMON3AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC5",
+      "nonce": 2,
+      "signature_expiration_ledger": 55000,
+      "signed": true
+    },
+    "invocations": [
+      {
+        "contract_address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4",
+        "function": "multi_party_transfer",
+        "arg_count": 2,
+        "kind": "contract_fn",
+        "sub_invocations": []
+      }
+    ]
+  }
+]
+```
+
+---
+
+## Ambiguous cases
+
+### Pre-auth stubs (`signed: false`)
+
+When a credential is present but its signature payload is `ScVal::Void`, Prism sets `signed: false`. This indicates the authorization entry was included as a placeholder (pre-auth or simulation artifact) and has not been signed yet. Such entries will cause transaction failure on the network if submitted as-is.
+
+### Expired entries
+
+If `signature_expiration_ledger` is less than the current ledger sequence at submission time, the authorization is expired. Prism reports the value decoded from the transaction; it does not perform real-time ledger comparison. Use the `replay` or `diff` endpoints to simulate the transaction against a specific ledger.
+
+### `create_contract` invocations
+
+Host-level contract creation calls appear in the invocation tree with `kind: "create_contract"`. Both `contract_address` and `function` are absent for these nodes.
+
+---
+
+## `auth_signatures` — backward-compatibility note
+
+Earlier versions of the Prism API included an `auth_signatures` field at the top level of decoded transaction output. That field has been superseded by `auth_entries`, which carries the full credential and invocation tree rather than just the raw signature bytes.
+
+Consumers relying on `auth_signatures` should migrate to `auth_entries[*].credential.signed` to determine whether an entry is signed, and inspect `credential.address` for the authorizing party.
+
+`auth_signatures` is no longer emitted by default. If you need raw signature bytes for verification purposes, use the XDR decoding endpoints directly.
+
+---
+
+## Cross-references
+
+- [Error Decoding](/concepts/error-decoding) — how `auth_entries` fits into the broader diagnostic report
+- [API: Decode Error](/api/decode-error) — the endpoint that returns `auth_entries`
+- [README](https://github.com/DevNiola/Prism#readme) — Ed25519 vs Smart Wallet detection overview

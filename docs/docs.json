@@ -22,10 +22,12 @@
             "group": "Core Concepts",
             "pages": [
               "concepts/error-decoding",
+              "concepts/auth-entries",
               "concepts/execution-replay",
               "concepts/time-travel",
               "concepts/error-taxonomy",
-              "concepts/glossary"
+              "concepts/glossary",
+              "concepts/ai-diagnostics"
             ]
           },
           {
@@ -70,7 +72,8 @@
               "api/resolve-contract-error",
               "api/replay-transaction",
               "api/profile-transaction",
-              "api/diff-state"
+              "api/diff-state",
+              "api/ai"
             ]
           },
           {
