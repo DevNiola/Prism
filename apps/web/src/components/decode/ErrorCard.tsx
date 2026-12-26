@@ -14,6 +14,7 @@ const TECH_DETAILS_PREF_KEY = "errorcard-tech-details-expanded";
 
 interface ErrorCardProps {
   report: DiagnosticReport;
+  network?: string;
 }
 
 /**

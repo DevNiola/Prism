@@ -70,6 +70,25 @@ function DecodePageContent() {
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col selection:bg-violet-500/30 selection:text-violet-200">
+      <style>{`
+        @media print {
+          body { background: white !important; color: black !important; }
+          header, footer, nav, [data-no-print] { display: none !important; }
+          #prism-report {
+            max-width: 100% !important;
+            border: none !important;
+            box-shadow: none !important;
+            color: black !important;
+            background: white !important;
+          }
+          .text-slate-300, .text-slate-400, .text-slate-500 { color: #333 !important; }
+          .text-violet-400 { color: #6d28d9 !important; }
+          .text-red-400 { color: #dc2626 !important; }
+          .text-emerald-400 { color: #059669 !important; }
+          .bg-slate-900, .bg-slate-950 { background: white !important; }
+          .border-slate-800 { border-color: #e5e7eb !important; }
+        }
+      `}</style>
       <Header />
 
       <main className="flex-1 max-w-5xl w-full mx-auto px-4 py-8 md:py-12">
@@ -123,7 +142,7 @@ function DecodePageContent() {
               {!report && <EmptyState page="decode" icon="🔍" />}
               {report && (
                 <div className="animate-in fade-in slide-in-from-bottom-4 duration-500">
-                  <ErrorCard report={report} />
+                  <ErrorCard report={report} network={network} />
                 </div>
               )}
             </div>
