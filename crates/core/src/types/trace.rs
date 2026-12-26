@@ -63,7 +63,7 @@ pub struct LedgerEntryDiff {
     pub change_type: DiffChangeType,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum DiffChangeType {
     Created,
     Updated,

@@ -1,16 +1,20 @@
+use crate::decode::chain_analyzer::{
+    CrossOperationAnalyzer, OperationOutcome, OperationStateContext,
+};
 use crate::decode::function_call_decoder::FunctionCallDecoder;
 use crate::error::{GratError, GratResult};
 use crate::network::config::NetworkConfig;
 use crate::rpc::SorobanRpcClient;
-use crate::types::report::{DiagnosticReport, Severity};
+use crate::types::report::{CausalLink, DiagnosticReport, RootCause, Severity};
 use crate::xdr::codec::XdrCodec;
+use crate::xdr::diff::OperationStateAccess;
 use serde::Serialize;
 use serde_json::Value;
 use stellar_xdr::curr::{
     ContractEvent, ContractEventBody, DiagnosticEvent, FeeBumpTransactionInnerTx, HostFunction,
-    InnerTransactionResultResult, Operation, OperationBody, OperationResult, OperationResultTr,
-    ScAddress, ScVal, SorobanTransactionMeta, TransactionEnvelope, TransactionMeta,
-    TransactionResult, TransactionResultResult,
+    InnerTransactionResultResult, LedgerEntryChange, Operation, OperationBody, OperationResult,
+    OperationResultTr, ScAddress, ScVal, SorobanTransactionMeta, TransactionEnvelope,
+    TransactionMeta, TransactionResult, TransactionResultResult,
 };
 
 pub struct MultiOpDecoder {
@@ -107,6 +111,13 @@ impl MultiOpDecoder {
     }
 
     /// Decode every operation in the envelope, preserving its original index.
+    ///
+    /// After every operation is decoded independently, a cross-operation
+    /// dependency analysis runs over the whole set: operations that failed
+    /// after touching storage (or ledger entries, or authorization state)
+    /// written by an earlier operation are linked into a shared
+    /// `causal_chain`, and the failing report's root cause is rewritten to
+    /// point at the earliest operation in that chain.
     pub fn decode_transaction(&self, tx_data: &Value) -> GratResult<Vec<DiagnosticReport>> {
         let envelope = decode_required_xdr::<TransactionEnvelope>(tx_data, "envelopeXdr")?;
         let tx_result = decode_required_xdr::<TransactionResult>(tx_data, "resultXdr")?;
@@ -115,19 +126,22 @@ impl MultiOpDecoder {
             return Ok(Vec::new());
         }
         let results = transaction_result_set(&tx_result.result);
-        let meta = decode_soroban_meta(tx_data)?;
+        let meta = decode_transaction_meta(tx_data)?;
+        let soroban_meta = meta.as_ref().and_then(soroban_meta_of);
         let diagnostics = partition_diagnostic_events(
-            meta.as_ref()
+            soroban_meta
                 .map(|m| m.diagnostic_events.as_ref())
                 .unwrap_or_default(),
             operations,
         );
         let events = partition_contract_events(
-            meta.as_ref().map(|m| m.events.as_ref()).unwrap_or_default(),
+            soroban_meta
+                .map(|m| m.events.as_ref())
+                .unwrap_or_default(),
             operations,
         );
         let single_return = single_invoke_contract_index(operations)
-            .and_then(|index| meta.as_ref().map(|m| (index, &m.return_value)));
+            .and_then(|index| soroban_meta.map(|m| (index, &m.return_value)));
         let resources =
             crate::decode::resource_analyzer::TransactionResultMeta::from_tx_data(tx_data);
         let summary = resource_summary(&resources);
@@ -180,14 +194,61 @@ impl MultiOpDecoder {
                     is_first_failure,
                 ))
             })
-            .collect()
+            .collect();
+        let outcomes: Vec<OperationOutcome> = decoded_operations
+            .iter()
+            .enumerate()
+            .map(|(index, (_, result))| OperationOutcome {
+                index,
+                failed: !result.success && result.attempted,
+                error_code: result.code.clone(),
+            })
+            .collect();
+        let causal_chain = CrossOperationAnalyzer::new().analyze(&outcomes, &contexts);
+
+        let mut reports = Vec::with_capacity(operations.len());
+        for ((index, operation), (decoded, result)) in operations
+            .iter()
+            .enumerate()
+            .zip(decoded_operations.into_iter())
+        {
+            let diagnostics = diagnostics
+                .get(index)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            reports.push(build_operation_report(
+                tx_data,
+                operations.len(),
+                index,
+                operation,
+                decoded,
+                result,
+                results.committed,
+                diagnostics,
+                events.get(index).map(Vec::as_slice).unwrap_or_default(),
+                &resources,
+                fee.clone(),
+                summary.clone(),
+            ));
+        }
+
+        attach_causal_chains(&mut reports, &causal_chain);
+
+        Ok(reports)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use stellar_xdr::curr::{InflationResult, VecM};
+    use stellar_xdr::curr::{
+        ContractDataDurability, ContractDataEntry, ExtensionPoint, Hash, InflationResult,
+        InvokeContractArgs, InvokeHostFunctionOp, InvokeHostFunctionResult, LedgerEntry,
+        LedgerEntryChange, LedgerEntryData, LedgerEntryExt, Memo, MuxedAccount, Preconditions,
+        ScSymbol, SequenceNumber, SorobanTransactionMeta, SorobanTransactionMetaExt, Transaction,
+        TransactionExt, TransactionMetaV3, TransactionResultExt, TransactionV1Envelope, Uint32,
+        Uint256, VecM,
+    };
 
     fn operation(body: OperationBody) -> Operation {
         Operation {
@@ -519,16 +580,140 @@ fn single_invoke_contract_index(operations: &[Operation]) -> Option<usize> {
     indexes.next().is_none().then_some(only)
 }
 
-fn decode_soroban_meta(tx_data: &Value) -> GratResult<Option<SorobanTransactionMeta>> {
+fn decode_transaction_meta(tx_data: &Value) -> GratResult<Option<TransactionMeta>> {
     let Some(xdr) = tx_data.get("resultMetaXdr").and_then(Value::as_str) else {
         return Ok(None);
     };
     let meta = TransactionMeta::from_xdr_base64(xdr)
         .map_err(|error| GratError::Internal(format!("Failed to decode resultMetaXdr: {error}")))?;
-    Ok(match meta {
-        TransactionMeta::V3(meta) => meta.soroban_meta,
+    Ok(Some(meta))
+}
+
+fn soroban_meta_of(meta: &TransactionMeta) -> Option<&SorobanTransactionMeta> {
+    match meta {
+        TransactionMeta::V3(v3) => v3.soroban_meta.as_ref(),
         TransactionMeta::V0(_) | TransactionMeta::V1(_) | TransactionMeta::V2(_) => None,
-    })
+    }
+}
+
+/// Per-operation ledger-entry changes, aligned with the envelope by index.
+///
+/// Only `TransactionMeta::V3` records changes per operation; older meta
+/// versions contribute no change sets, and missing operation metas leave that
+/// operation's footprint empty rather than shifting later operations.
+fn operation_change_sets(
+    meta: Option<&TransactionMeta>,
+    operation_count: usize,
+) -> Vec<Vec<LedgerEntryChange>> {
+    let mut sets = vec![Vec::new(); operation_count];
+    let Some(TransactionMeta::V3(v3)) = meta else {
+        return sets;
+    };
+    for (index, operation_meta) in v3.operations.iter().enumerate() {
+        if let Some(target) = sets.get_mut(index) {
+            *target = operation_meta.changes.0.as_ref().to_vec();
+        }
+    }
+    sets
+}
+
+/// Contracts that must authorize a given operation, from its auth entries.
+fn auth_contract_addresses(operation: &Operation) -> Vec<String> {
+    let OperationBody::InvokeHostFunction(invoke) = &operation.body else {
+        return Vec::new();
+    };
+    let mut contracts = Vec::new();
+    for entry in invoke.auth.iter() {
+        let chain = crate::decode::auth::AuthChain::from_entry(entry);
+        contracts.extend(
+            chain
+                .invocations
+                .iter()
+                .filter_map(|invocation| invocation.contract.clone()),
+        );
+        if let crate::decode::auth::AuthCredential::Address(credentials) = &chain.credential {
+            if let Some(contract_id) = &credentials.contract_id {
+                contracts.push(contract_id.clone());
+            }
+        }
+    }
+    contracts
+}
+
+/// Attach the cross-operation causal chain to every report it involves.
+///
+/// Each involved report carries the links it participates in (so both ends of
+/// a chain surface it), every involved report's explanation names the chain,
+/// and the failing operation's root cause is rewritten to reference the
+/// earliest operation in the chain instead of only the operation that failed.
+fn attach_causal_chains(reports: &mut [DiagnosticReport], links: &[CausalLink]) {
+    if links.is_empty() {
+        return;
+    }
+    let count = reports.len();
+    let chain_trace = links
+        .iter()
+        .map(|link| {
+            format!(
+                "operation {} -> operation {} via {}",
+                link.from_op + 1,
+                link.to_op + 1,
+                link.storage_key
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+
+    for (index, report) in reports.iter_mut().enumerate() {
+        let involved: Vec<CausalLink> = links
+            .iter()
+            .filter(|link| link.from_op == index || link.to_op == index)
+            .cloned()
+            .collect();
+        if involved.is_empty() {
+            continue;
+        }
+        report.causal_chain = Some(involved);
+        report
+            .detailed_explanation
+            .push_str(&format!("\nCross-operation causal chain: {chain_trace}."));
+
+        let incoming: Vec<&CausalLink> = links
+            .iter()
+            .filter(|link| link.to_op == index)
+            .collect();
+        if !incoming.is_empty() && matches!(report.severity, Severity::Error) {
+            let earliest = incoming
+                .iter()
+                .map(|link| link.from_op)
+                .min()
+                .unwrap_or(index);
+            let link = incoming
+                .iter()
+                .find(|link| link.from_op == earliest)
+                .expect("link for earliest source operation");
+            report.root_causes.insert(
+                0,
+                RootCause {
+                    description: format!(
+                        "Root cause originates in operation {}/{count}, which modified {}; \
+                         operation {}/{count} failed with error code {} as a consequence.",
+                        earliest + 1,
+                        link.storage_key,
+                        index + 1,
+                        report.error_name,
+                    ),
+                    likelihood: "high".to_string(),
+                },
+            );
+        } else if incoming.is_empty()
+            && links.iter().any(|link| link.from_op == index && link.to_op != index)
+        {
+            report.detailed_explanation.push_str(
+                " Its state change contributed to the later failure recorded in the causal chain.",
+            );
+        }
+    }
 }
 
 fn partition_diagnostic_events(

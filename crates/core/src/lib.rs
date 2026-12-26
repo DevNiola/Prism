@@ -124,7 +124,7 @@ pub use types::address::Address;
 #[cfg(feature = "decode")]
 pub use types::config::NetworkConfig;
 #[cfg(feature = "decode")]
-pub use types::report::DiagnosticReport;
+pub use types::report::{CausalLink, DiagnosticReport};
 
 /// Current crate version as defined in `Cargo.toml`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

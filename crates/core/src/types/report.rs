@@ -98,6 +98,24 @@ pub struct ResourceSummary {
     pub write_bytes: u64,
 }
 
+/// One edge in a cross-operation causal chain.
+///
+/// A link is emitted when a state change performed by operation `from_op`
+/// (shared storage key, ledger entry modification, or auth-relevant write) is
+/// touched by the later operation `to_op`, and that later operation fails.
+/// `from_op`/`to_op` use the same zero-based operation index convention as
+/// [`DiagnosticReport::operation_index`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CausalLink {
+    pub from_op: usize,
+
+    pub to_op: usize,
+
+    pub storage_key: String,
+
+    pub description: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FailureAttribution {
     pub contract_address: String,
