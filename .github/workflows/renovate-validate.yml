@@ -1,0 +1,36 @@
+name: Validate Renovate Config
+
+on:
+  push:
+    branches: ["main", "master"]
+    paths:
+      - "renovate.json5"
+      - ".github/workflows/renovate-validate.yml"
+  pull_request:
+    branches: ["main", "master"]
+    paths:
+      - "renovate.json5"
+      - ".github/workflows/renovate-validate.yml"
+
+concurrency:
+  group: renovate-validate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  renovate-config-validate:
+    name: Validate Renovate config
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install renovate validator
+        run: npm install --global renovate
+
+      - name: Validate renovate.json5
+        run: renovate-config-validator renovate.json5
