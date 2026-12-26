@@ -1,83 +1,66 @@
-import { ALLOWED_NETWORKS } from "./schemas";
-import type { AllowedNetwork } from "./schemas";
+import { validateHexHash, validateNetwork, checkDepth, ValidatorError, MAX_OBJECT_DEPTH } from "./schemas";
 
-export { ALLOWED_NETWORKS, networkEnum } from "./schemas";
-export type { AllowedNetwork } from "./schemas";
-
-export interface ReplayInput {
+// ---------------------------------------------------------------------------
+// Replay request shape
+// ---------------------------------------------------------------------------
+export interface ReplayRequest {
   txHash: string;
-  network?: string;
-  [key: string]: unknown;
-}
-
-export interface ValidatedReplayInput {
-  txHash: string;
-  network: AllowedNetwork;
-}
-
-export interface ValidationResult {
-  valid: boolean;
-  error?: string;
-  sanitized?: ValidatedReplayInput;
-}
-
-/**
- * Sanitize user input by trimming whitespace and removing illegal or non-printable ASCII characters.
- */
-export function sanitizeString(val: unknown): string {
-  if (typeof val !== "string") {
-    return "";
-  }
-  // Remove control characters (except common whitespace) and trim
-  // eslint-disable-next-line no-control-regex -- the character class is intentional
-  return val.replace(/[\x00-\x1F\x7F]/g, "").trim();
-}
-
-/**
- * Validates replay request payload:
- * - Checks txHash is exactly 64 hexadecimal characters.
- * - Checks network is one of the supported networks.
- * - Sanitizes all input strings.
- */
-export function validateReplayInput(body: unknown): ValidationResult {
-  if (!body || typeof body !== "object") {
-    return {
-      valid: false,
-      error: "Invalid request payload: expected a JSON object with 'txHash' and 'network'",
-    };
-  }
-
-  const payload = body as Record<string, unknown>;
-
-  const rawTxHash = sanitizeString(payload.txHash);
-  if (!rawTxHash) {
-    return {
-      valid: false,
-      error: "Missing required parameter 'txHash'",
-    };
-  }
-
-  const hexRegex = /^[0-9a-fA-F]{64}$/;
-  if (!hexRegex.test(rawTxHash)) {
-    return {
-      valid: false,
-      error: `Invalid 'txHash' format: expected a 64-character hexadecimal transaction hash, got '${rawTxHash}'`,
-    };
-  }
-
-  const rawNetwork = sanitizeString(payload.network || "testnet").toLowerCase();
-  if (!ALLOWED_NETWORKS.includes(rawNetwork as AllowedNetwork)) {
-    return {
-      valid: false,
-      error: `Invalid 'network': '${rawNetwork}' is not supported. Allowed networks: ${ALLOWED_NETWORKS.join(", ")}`,
-    };
-  }
-
-  return {
-    valid: true,
-    sanitized: {
-      txHash: rawTxHash.toLowerCase(),
-      network: rawNetwork as AllowedNetwork,
-    },
+  network: string;
+  options?: {
+    verbosity?: "minimal" | "standard" | "verbose";
+    timeout?: number;
   };
+}
+
+export function validateReplayRequest(body: unknown): ReplayRequest {
+  if (body === null || typeof body !== "object" || Array.isArray(body)) {
+    throw new ValidatorError([{ field: "body", message: "must be a JSON object", code: "INVALID_TYPE" }]);
+  }
+
+  // Check nesting depth before traversal
+  checkDepth(body, MAX_OBJECT_DEPTH);
+
+  const b = body as Record<string, unknown>;
+
+  const txHash = validateHexHash(b.txHash, "txHash");
+  const network = validateNetwork(b.network, "network");
+
+  let options: ReplayRequest["options"];
+
+  if (b.options !== undefined) {
+    if (typeof b.options !== "object" || b.options === null || Array.isArray(b.options)) {
+      throw new ValidatorError([{ field: "options", message: "must be an object", code: "INVALID_TYPE" }]);
+    }
+    const opts = b.options as Record<string, unknown>;
+
+    if (opts.verbosity !== undefined) {
+      const allowed = ["minimal", "standard", "verbose"] as const;
+      if (!allowed.includes(opts.verbosity as typeof allowed[number])) {
+        throw new ValidatorError([
+          { field: "options.verbosity", message: "must be one of: minimal, standard, verbose", code: "INVALID_VALUE" },
+        ]);
+      }
+    }
+
+    if (opts.timeout !== undefined) {
+      if (
+        typeof opts.timeout !== "number" ||
+        !Number.isFinite(opts.timeout) ||
+        opts.timeout <= 0 ||
+        opts.timeout > 300_000
+      ) {
+        throw new ValidatorError([
+          { field: "options.timeout", message: "must be a positive finite number not exceeding 300000ms", code: "INVALID_VALUE" },
+        ]);
+      }
+    }
+
+    type ReplayOptions = NonNullable<ReplayRequest["options"]>;
+    options = {
+      verbosity: opts.verbosity as ReplayOptions["verbosity"],
+      timeout: opts.timeout as number | undefined,
+    };
+  }
+
+  return { txHash, network, options };
 }
