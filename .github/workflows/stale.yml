@@ -2,10 +2,11 @@ name: Stale issues and pull requests
 
 on:
   schedule:
+    # Run once a day at midnight UTC.
     - cron: "0 0 * * *"
   workflow_dispatch:
   issues:
-    types: [opened, edited, labeled]
+    types: [opened, edited, labeled, milestoned, assigned]
   pull_request:
     types: [opened, synchronize, edited, labeled]
 
@@ -22,3 +23,7 @@ jobs:
         with:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
           config-path: .github/stale.yml
+          # Operate on up to 100 items per run to stay within rate limits.
+          operations-per-run: 100
+          # Ascending order ensures the oldest items are processed first.
+          ascending: true

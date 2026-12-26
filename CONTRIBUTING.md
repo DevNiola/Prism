@@ -149,3 +149,31 @@ Contributions are licensed under the project's MIT License.
 ## Required checks and branch protection
 
 See the [branch protection policy](.github/branch-protection.md) for the required GitHub Actions checks and the administrator setup command.
+
+## Stale issue and PR policy
+
+We use the [actions/stale](https://github.com/actions/stale) bot to keep the issue tracker tidy. The policy is configured in [`.github/stale.yml`](.github/stale.yml).
+
+### Lifecycle
+
+| Stage | Trigger | Action |
+|-------|---------|--------|
+| Warning | 30 days of inactivity | `stale` label added; warning comment posted |
+| Close | 7 more days without activity | Item closed; closing comment posted |
+
+### How to prevent auto-close
+
+Any of the following prevents an issue or PR from being marked stale or closed:
+
+- **Leave a comment** — any activity resets the inactivity timer and removes the `stale` label automatically.
+- **Add an exempt label** — `pinned`, `security`, `dependencies`, `roadmap`, or `blocked`.
+- **Assign to a milestone** — items with an open milestone are never touched.
+- **Remove the `stale` label** manually.
+
+### Exempt authors
+
+Commits or comments from `dependabot[bot]`, `renovate[bot]`, and `github-actions[bot]` do not reset the inactivity timer, and those authors' own PRs are never auto-closed.
+
+### Security and pinned issues
+
+Issues labelled `security` or `pinned` are permanently exempt and will never be auto-closed.
